@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.2.59 (Server) - 2026-11-30
+
+- Give the GPT model icon a white background for legibility in the dark Dashboard.
+
 ## 0.2.58 (Server) - 2026-11-30
 
 - Add opt-in repository-level live boards with Token usage, USD/CNY costs, a 42-day activity heatmap, and model totals grouped across providers.
