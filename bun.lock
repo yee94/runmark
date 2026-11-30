@@ -23,6 +23,19 @@
         "typescript": "^5.5.0",
       },
     },
+    "packages/plugin-antigravity": {
+      "name": "@runmarks/antigravity-plugin",
+      "version": "0.1.1",
+      "bin": {
+        "runmark-antigravity-plugin": "./bin/install.mjs",
+      },
+      "devDependencies": {
+        "@agent-tracker/shared": "workspace:*",
+        "@types/bun": "latest",
+        "tsdown": "^0.17.0",
+        "typescript": "^5.5.0",
+      },
+    },
     "packages/plugin-claude-compat": {
       "name": "@runmarks/claude-compat-plugin",
       "version": "0.2.22",
@@ -84,14 +97,14 @@
     },
     "packages/runmark": {
       "name": "@runmarks/runmark",
-      "version": "0.1.10",
+      "version": "0.1.11",
       "bin": {
         "runmark": "./bin/runmark",
       },
     },
     "packages/server": {
       "name": "@agent-tracker/server",
-      "version": "0.2.54",
+      "version": "0.2.58",
       "dependencies": {
         "@agent-tracker/shared": "workspace:*",
         "hono": "^4.5.0",
@@ -518,6 +531,8 @@
     "@rollup/rollup-win32-x64-gnu": ["@rollup/rollup-win32-x64-gnu@4.67.4", "https://registry.npmjs.org/@rollup/rollup-win32-x64-gnu/-/rollup-win32-x64-gnu-4.67.4.tgz", { "os": "win32", "cpu": "x64" }, "sha512-AegwxJPc9bvUp8fQtlsUHkFMOMkGylWU7glyL+YD4vwG+QaYoGXYLSsQoeTD7kvoLZrVlMWNVhTg1dedY5C1VQ=="],
 
     "@rollup/rollup-win32-x64-msvc": ["@rollup/rollup-win32-x64-msvc@4.67.4", "https://registry.npmjs.org/@rollup/rollup-win32-x64-msvc/-/rollup-win32-x64-msvc-4.67.4.tgz", { "os": "win32", "cpu": "x64" }, "sha512-RJZnrwTWj7Iq2ooBwoGbDdC65tDwYawneGcAfFMJqVUrRZMcskka6nTkBpXR/47G7kzn3EW2qupExnaBy11vwg=="],
+
+    "@runmarks/antigravity-plugin": ["@runmarks/antigravity-plugin@workspace:packages/plugin-antigravity"],
 
     "@runmarks/claude-compat-plugin": ["@runmarks/claude-compat-plugin@workspace:packages/plugin-claude-compat"],
 
@@ -1201,6 +1216,8 @@
 
     "@quansync/fs/quansync": ["quansync@1.0.0", "https://registry.npmjs.org/quansync/-/quansync-1.0.0.tgz", {}, "sha512-5xZacEEufv3HSTPQuchrvV6soaiACMFnq1H8wkVioctoH3TRha9Sz66lOxRwPK/qZj7HPiSveih9yAyh98gvqA=="],
 
+    "@runmarks/antigravity-plugin/@types/bun": ["@types/bun@1.4.5", "", { "dependencies": { "bun-types": "1.4.5" } }, "sha512-DpgwNI9z0L1S0gtb45QLCWgwCUcMLnsHYMJHQvpNj7erGiCGBvpggltAIeARrtobNMKMuy0UP7i56tKKgwFs/Q=="],
+
     "@runmarks/opencode-plugin/@types/bun": ["@types/bun@1.4.4", "https://registry.npmjs.org/@types/bun/-/bun-1.4.4.tgz", { "dependencies": { "bun-types": "1.4.4" } }, "sha512-9wkRDXUXK124pEnAutE6n/l18j+i9GC5IAHK8TmX/2nlySETmky0OU6yL5U8pW1AoKh++AN9auDCr647BfurjQ=="],
 
     "babel-plugin-jsx-dom-expressions/@babel/helper-module-imports": ["@babel/helper-module-imports@7.18.6", "https://registry.npmjs.org/@babel/helper-module-imports/-/helper-module-imports-7.18.6.tgz", { "dependencies": { "@babel/types": "^7.18.6" } }, "sha512-0NFvs3VkuSYbFi1x2Vd6tKrywq+z/cLeYC/RJNFrIX/30Bf5aiGYbtvGXolEktzJH8o5E5KJ3tT+nkxuuZFVlA=="],
@@ -1256,6 +1273,8 @@
     "@npmcli/git/which/isexe": ["isexe@4.0.0", "https://registry.npmjs.org/isexe/-/isexe-4.0.0.tgz", {}, "sha512-FFUtZMpoZ8RqHS3XeXEmHWLA4thH+ZxCv2lOiPIn1Xc7CxrqhWzNSDzD+/chS/zbYezmiwWLdQC09JdQKmthOw=="],
 
     "@npmcli/promise-spawn/which/isexe": ["isexe@4.0.0", "https://registry.npmjs.org/isexe/-/isexe-4.0.0.tgz", {}, "sha512-FFUtZMpoZ8RqHS3XeXEmHWLA4thH+ZxCv2lOiPIn1Xc7CxrqhWzNSDzD+/chS/zbYezmiwWLdQC09JdQKmthOw=="],
+
+    "@runmarks/antigravity-plugin/@types/bun/bun-types": ["bun-types@1.4.5", "", { "dependencies": { "@types/node": "*", "undici-types": "*" } }, "sha512-ECHn+9dhL3wv0G6u0+7dQvrnaimXiRDxxerYBmhTaLyJEEuvTPWk2Fye3XIf5Y++JIIiHKfQw4Z7V5D8KuiXbg=="],
 
     "@runmarks/opencode-plugin/@types/bun/bun-types": ["bun-types@1.4.4", "https://registry.npmjs.org/bun-types/-/bun-types-1.4.4.tgz", { "dependencies": { "@types/node": "*", "undici-types": "*" } }, "sha512-yjrJh5oGX7mMPKGd19YXyIjmEuj4G4zNC30bs7PM9Az7NQ3ndF3j6hbeRdvJTRQEhJ/FYQwW0a2moweEi2hMxQ=="],
 

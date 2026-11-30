@@ -1,6 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { hydratePayloads } from "../db/payloads";
 import { createHash, randomUUID } from "node:crypto";
+import { normalizeRepositoryRemote } from "./repository";
 
 export type MemoryScope = "global" | "project";
 export interface MemoryContext { session_id?: string; repo_url?: string; hostname?: string; directory?: string; project_id?: string; scope?: MemoryScope; agent_key?: string; view?: "effective" | "scoped" | "projects" | "all" }
@@ -140,20 +141,8 @@ export class MemoryService {
     }
     let key: string;
     if (identity.repo_url) {
-      const remote = identity.repo_url.trim();
-      const scp = !remote.includes("://") && remote.match(/^(?:[^@/]+@)?([^:/]+):(.+)$/);
-      let host: string, path: string;
-      if (scp) { host = scp[1]!.toLowerCase(); path = scp[2]!; }
-      else {
-        let url: URL;
-        try { url = new URL(remote); } catch { return fail(422, "Unresolvable repository identity"); }
-        if (!["https:", "http:", "ssh:", "git:"].includes(url.protocol)) return fail(422, "Unsupported repository remote");
-        host = url.hostname.toLowerCase() + (url.port && !(url.protocol === "ssh:" && url.port === "22") ? `:${url.port}` : "");
-        path = url.pathname;
-      }
-      path = path.replace(/^\/+|\/+$/g, "").replace(/\.git$/, "");
-      if (!host || !path || /[?#]/.test(path)) return fail(422, "Unresolvable repository identity");
-      key = `repo:${host}/${path}`;
+      try { key = `repo:${normalizeRepositoryRemote(identity.repo_url)}`; }
+      catch (error) { return fail(422, (error as Error).message); }
     } else {
       return fail(422, "Project requires repository identity; use global for cross-project memory");
     }

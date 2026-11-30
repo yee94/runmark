@@ -37,7 +37,7 @@ npx @runmarks/runmark
 # 或按需：npx @runmarks/runmark --clients cursor,codex,workbuddy,grok
 ```
 
-也可按产品分篇手动安装：Cursor / OpenCode / Codex / Claude Code / CodeBuddy / WorkBuddy / Grok Build。
+也可按产品分篇手动安装：Cursor / OpenCode / Codex / Claude Code / CodeBuddy / WorkBuddy / Grok Build / [Antigravity](#/help/antigravity)。
 
 插件安装完成后重新加载对应客户端，让插件读取 `~/.config/runmark/env`。OpenCode V2 可使用 `/reload`，Claude 系可使用 `/reload-plugins`。
 

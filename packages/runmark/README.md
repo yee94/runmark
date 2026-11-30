@@ -15,6 +15,7 @@ npx @runmarks/runmark
 | Codex | `@runmarks/codex-plugin` |
 | Claude Code / CodeBuddy / WorkBuddy | `@runmarks/claude-compat-plugin`（`runmark-tracker@runmark`） |
 | Grok Build | `@runmarks/grok-plugin`（`~/.grok/hooks/runmark-tracker.json`） |
+| Antigravity IDE / App / CLI | `@runmarks/antigravity-plugin`（从 0.1.11 支持安装） |
 
 OpenCode 插件自动注册随包附带的 `runmark` Skill，包含查询脚本、参考文档和 OpenAPI。Skill 从仓库唯一的 `skills/runmark/` 源目录打包，随插件版本更新。
 
@@ -68,7 +69,7 @@ Cursor `hooks.json`、Claude 系 `settings.json` 的 `enabledPlugins` 同样走�
 | `--clients <list>` | `all` / `installed` / `detected` / 逗号分隔客户端名 |
 | `--yes` / `-y` | 无交互：优先更新已装；否则装探测到的宿主 |
 | `--uninstall` | 卸载所选客户端 |
-| `--cursor-version` / `--opencode-version` / `--codex-version` / `--claude-compat-version` / `--grok-version` | 钉死子包版本，默认 `latest` |
+| `--cursor-version` / `--opencode-version` / `--codex-version` / `--claude-compat-version` / `--grok-version` / `--antigravity-version` | 钉死子包版本，默认 `latest` |
 
 非 TTY（CI / 管道）必须显式传 `--clients` 或 `--yes`。
 

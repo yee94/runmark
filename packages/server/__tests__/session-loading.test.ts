@@ -33,6 +33,7 @@ test.each([
 
 const pageLoaders: Record<string, string> = {
   summary: "loadSummaryPanels", models: "loadModelsPage", sessions: "loadSessionsListPage",
+  projects: "loadProjectBoardsPage",
   "agent-config": "loadAgentConfigPage", "agent-runs": "loadAgentRunsPage", "system-config": "loadSystemConfigPage",
   matters: "loadMattersPage", memories: "loadMemoriesPage", help: "loadHelpCenterPage",
 };

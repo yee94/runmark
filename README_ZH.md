@@ -21,7 +21,7 @@
 
 ### ✨ 特性
 
-- 📡 **统一采集与审查** — 汇集 Cursor、OpenCode、Codex、Claude Code、CodeBuddy、WorkBuddy、Grok Build 等不同 Agent 客户端的会话，在一处查看费用用量与完整对话内容。
+- 📡 **统一采集与审查** — 在一处查看 Cursor、OpenCode、Codex、Claude Code、CodeBuddy、WorkBuddy、Grok Build 和 Antigravity 上报的会话、用量与费用。
 - 📝 **AI 智能 Summary** — 自动总结你与 AI 的对话事项，快速了解做了什么，帮助做好日常记录与交接。
 - 🔗 **Open API 与 SDK** — 提供标准接口与接入能力，可把整套服务对接到你的任意 Agent 或自动化流程中。
 - 📊 **用量与费用洞察** — 按今天 / 本周 / 本月等时间窗口，聚合 token、费用、模型与客户端分布，一眼看清花在哪。
@@ -73,6 +73,7 @@
 | 接入方式 | 使用入口 |
 |----------|----------|
 | Cursor / OpenCode / Codex / Claude Code / CodeBuddy / WorkBuddy / Grok Build | [本机安装客户端](#2-本机安装客户端) |
+| Antigravity IDE / 桌面 App / `agy` CLI | [从源码安装](#antigravity) |
 | magpie / OTLP 工具 | [配置 magpie 等工具](#3-配置-magpie-等-otlp-工具)，无需安装 Runmark 插件 |
 
 ### 1. 部署服务端
@@ -210,6 +211,18 @@ npx -p @runmarks/runmark runmark
 
 可选客户端：`cursor` · `opencode` · `codex` · `claude` · `codebuddy` · `workbuddy` · `grok` · `all` · `installed` · `detected`。无参数时默认探测并交互勾选（有已装则预选已装并更新）。
 
+#### Antigravity
+
+需要 macOS 或 Linux、Node.js 18+ 和 Runmark Server 0.2.55 或更新版本。按上文完成 `~/.config/runmark/env` 配置。npm 包发布前，在仓库根目录执行：
+
+```bash
+bun install --frozen-lockfile
+bun --filter @runmarks/antigravity-plugin build
+node packages/plugin-antigravity/bin/install.mjs
+```
+
+重启 Antigravity 并新开会话，在 Dashboard 会话页筛选 `agent=antigravity`。`agy` 可用 `/hooks` 查看已加载的 Hook。能够识别本地日志时会补齐助手回复和逐次 Token，工具参数与输出默认关闭。隔离 ACP 配置、采集开关和卸载方法见 [Antigravity 插件说明](packages/plugin-antigravity/README.md)。
+
 ### 3. 配置 magpie 等 OTLP 工具
 
 打开 Dashboard **帮助中心 → OTLP 接入（magpie 等）**：`http://<服务地址>:3456/#/help/otlp`。页面会自动填入当前服务地址和 API Key，可直接复制。
@@ -230,6 +243,14 @@ magpie 中打开 **Settings → Observability**，按下表配置：
 
 配置后新产生一次调用，再到 Dashboard 会话页查看，并按工具上报的 Agent 名称筛选。可显示的内容取决于工具实际上报的数据。详细操作见[用户接入说明](packages/server/public/help/otlp.md)，协议说明见 [OTLP 文档](docs/otlp.md)。
 
+## 项目实况看板
+
+在 Runmark Server 0.2.58 或更新版本中，登录 Dashboard，打开「项目实况」，为已有会话上报的 Git 仓库生成看板。预览显示项目 Token 用量、美元和人民币费用、42 天开发节律、跨渠道模型统计，以及进行中、待验收、阻塞、已完成四列事项。
+
+启用 Agent 自动运行并为「事项状态维护」配置模型后，看板可根据新对话自动建卡和更新状态。服务端每 5 分钟检查一次超时事项。进行中 90 分钟无新证据会转为待验收，待验收 30 分钟后会转为已完成。锁定卡片可改由人工控制状态。
+
+点击「分享」可生成有效期 24 小时的只读链接。单条链接可通过[看板 API](skills/runmark/references/api-map.md)撤销。已启用的看板支持匿名预览，会展示项目名、用量和事项标题。公开的看板列表包含仓库标识。设置公开标题后，两种只读视图均使用该标题。停用看板会关闭两种视图并暂停自动跟进。
+
 ## 开发
 
 ```bash
@@ -245,6 +266,7 @@ bun test
 - `packages/plugin-codex`：Codex Hook 插件
 - `packages/plugin-claude-compat`：Claude Code / CodeBuddy / WorkBuddy 的 Plugin Marketplace 安装包（按 `--runtime` 分产品；`npx` 幂等升级）
 - `packages/plugin-grok`：Grok Build 用户级 Hooks 插件（`~/.grok/hooks`，Stop 读本地 session）
+- `packages/plugin-antigravity`：Antigravity IDE、桌面 App 和 CLI 的共享 Hook 插件
 - `packages/hook-cursor`：Cursor Hook
 - `shared`：共享类型、定价和工具函数
 - `skills/agent-tracker-setup` / `skills/agent-tracker-clients`：服务端部署 / 本机客户端安装 Skill

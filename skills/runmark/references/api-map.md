@@ -1,6 +1,6 @@
 # 网页功能 → API 索引
 
-完整参数以 [OpenAPI](../openapi.yaml) 为准。除 `/auth/*`、`/health`、公开分享外，Dashboard 数据默认需 Cookie 或 API Key；ingest、OTLP、定价写入始终校验 API Key。
+完整参数以 [OpenAPI](../openapi.yaml) 为准。Dashboard 数据默认需 Cookie 或 API Key。登录、健康检查、公开分享和看板匿名预览另有访问规则。ingest、OTLP、定价写入始终校验 API Key。
 
 | 网页功能 | 接口 |
 |---|---|
@@ -13,6 +13,8 @@
 | 重生成摘要 | POST `/v1/sessions/{id}/resummarize` |
 | 创建/列出/撤回分享 | POST/GET `/v1/sessions/{id}/shares`、DELETE `/v1/sessions/{id}/shares/{shareId}` |
 | 公开分享 | GET `/v1/public/session-shares/{credential}` 及 `/search`、`/trace`、`/focus`、`/messages`、`/turns`、`/tool-calls` |
+| 项目实况看板 | GET `/v1/project-boards`、`/v1/project-boards/{project}`，匿名可读；生成、启停、移除和事项管理需 Cookie 或 API Key |
+| 项目看板分享 | GET/POST `/v1/project-boards/{project}/shares`、DELETE `/v1/project-boards/{project}/shares/{share}`；读取用 GET `/v1/public/project-board`，将链接中的签名凭据作为 Bearer 传入 |
 | 事项筛选/详情 | GET `/v1/matters`（q/tab/limit/offset）、`/v1/matters/{id}` |
 | AI 事项搜索 | POST `/v1/matters/agent-search` |
 | 事项生成/重新总结/归档 | POST `/v1/matters/resummarize`、`/v1/matters/{id}/resummarize`、`/v1/matters/{id}/archive` |

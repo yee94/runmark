@@ -1,5 +1,5 @@
 import type { Database } from "bun:sqlite";
-import { externalizePayloads } from "../db/payloads";
+import { externalizePayloads, hasPayloadCatalog } from "../db/payloads";
 import type {
   IngestEvent,
   IngestBatchResponse,
@@ -80,7 +80,7 @@ class IngestService {
     `);
 
     const endSessionStmt = db.query(`
-      UPDATE sessions SET ended_at = $ended_at, request_count = $request_count WHERE id = $id
+      UPDATE sessions SET ended_at = $ended_at, request_count = COALESCE($request_count, request_count) WHERE id = $id
     `);
 
     const syncSessionTotalsStmt = db.query(`
@@ -110,8 +110,12 @@ class IngestService {
       VALUES ($id, $session_id, $turn_id, $tool_name, $call_id, $args, $output_title, $output_metadata, $output_text, $file_path, $language, $additions, $deletions, $duration_ms, $error, $created_at)
     `);
 
-    const hasToolCallStmt = db.query(`
-      SELECT 1 FROM tool_calls WHERE session_id = $session_id AND call_id = $call_id LIMIT 1
+    const findToolCallStmt = db.query(`
+      SELECT id, tool_name, output_text IS NULL AS missing_output
+      FROM tool_calls WHERE session_id = $session_id AND call_id = $call_id LIMIT 1
+    `);
+    const fillToolOutputStmt = db.query(`
+      UPDATE tool_calls SET output_text = ? WHERE id = ?
     `);
 
     const bumpSessionStmt = db.query(`
@@ -213,7 +217,7 @@ class IngestService {
             endSessionStmt.run({
               $id: e.session_id,
               $ended_at: e.ended_at ?? new Date().toISOString(),
-              $request_count: e.request_count ?? 0,
+              $request_count: e.request_count ?? null,
             });
             if (
               e.session_cost_usd != null ||
@@ -409,7 +413,7 @@ class IngestService {
             const contentStr =
               typeof e.content === "string" ? e.content : JSON.stringify(e.content ?? {});
             // UserPromptSubmit hook 与 transcript user 行 id 不同；按同 session 同 content 去重
-            if (e.role === "user" && contentStr && source === "native" && !e.agent_key?.trim()) {
+            if (e.dedupe_by_content !== false && e.role === "user" && contentStr && source === "native" && !e.agent_key?.trim()) {
               const dup = db
                 .query(
                   `SELECT 1 AS ok FROM messages
@@ -466,7 +470,17 @@ class IngestService {
               agent: e.agent ?? undefined,
               started_at: e.created_at,
             });
-            if (hasToolCallStmt.get({ $session_id: e.session_id, $call_id: e.call_id })) break;
+            const existing = findToolCallStmt.get({ $session_id: e.session_id, $call_id: e.call_id }) as
+              { id: string; tool_name: string; missing_output: number } | null;
+            if (existing) {
+              if (!e.output_text || !existing.missing_output || existing.tool_name !== e.tool_name) break;
+              if (hasPayloadCatalog(db) && db.query(
+                "SELECT 1 FROM payload_refs WHERE table_name = 'tool_calls' AND row_id = ? AND field = 'output_text'"
+              ).get(existing.id)) break;
+              fillToolOutputStmt.run(e.output_text, existing.id);
+              externalizePayloads(db, "tool_calls", existing.id);
+              break;
+            }
             // turn_id 指向不存在的 turns 行时置 null，避免 tool_calls FK 失败留下空 session 壳
             let turnId: string | null = e.turn_id ?? null;
             if (turnId) {

@@ -19,7 +19,7 @@ export function createAuthRoute(cfg: ServerConfig, validKeys: Set<string>) {
   });
 
   app.post("/auth/login", async (c) => {
-    if (cfg.publicDashboard) {
+    if (cfg.publicDashboard && c.req.query("scope") !== "project-board") {
       return c.json({ ok: true, public: true });
     }
 

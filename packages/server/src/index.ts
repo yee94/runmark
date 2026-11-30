@@ -4,8 +4,12 @@ import { getLogger } from "./logger";
 import { fxCachePathForDb, startFxRefresh } from "./services/fx";
 
 const config = loadConfig();
-const { app } = createApp(config);
+const { app, resumeMatterWorkflow } = createApp(config);
 startFxRefresh(fxCachePathForDb(config.dbPath));
+if (config.agentAutoRunEnabled) {
+  resumeMatterWorkflow();
+  setInterval(resumeMatterWorkflow, 5 * 60_000).unref();
+}
 const logger = getLogger();
 
 logger.info("server starting", {

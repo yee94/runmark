@@ -1,8 +1,8 @@
 {
   "name": "@runmarks/runmark",
-  "version": "0.1.10",
+  "version": "0.1.11",
   "private": false,
-  "description": "Runmark 统一客户端安装入口：Cursor / OpenCode / Codex / Claude Code / CodeBuddy / WorkBuddy / Grok Build",
+  "description": "Runmark 统一客户端安装入口：Cursor / OpenCode / Codex / Claude Code / CodeBuddy / WorkBuddy / Grok Build / Antigravity",
   "type": "commonjs",
   "bin": {
     "runmark": "./bin/runmark"
@@ -28,7 +28,8 @@
     "codebuddy",
     "workbuddy",
     "grok",
-    "grok-build"
+    "grok-build",
+    "antigravity"
   ],
   "publishConfig": {
     "access": "public"

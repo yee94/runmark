@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>项目实况 — Runmark</title>
+  <link rel="stylesheet" href="./board.css?v=model-groups">
+  <script type="module" src="./board.js?v=model-groups"></script>
+</head>
+<body>
+  <header class="top">
+    <div class="top-left">
+      <a id="home" class="brand" href="/#/projects">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <span>Runmark</span>
+      </a>
+    </div>
+    <div class="top-right">
+      <span id="connection" class="conn-status" role="status">同步中</span>
+      <button id="unlock-btn" class="btn-ghost" hidden>管理解锁</button>
+    </div>
+  </header>
+
+  <main>
+    <p id="notice" role="alert" hidden></p>
+
+    <section id="empty-state" class="empty-state" hidden>
+      <h1 id="empty-title">暂无运行中的项目看板</h1>
+      <p class="empty-lead" id="empty-lead">请先在 Runmark 后台管理页生成或启用项目看板，再进入预览。</p>
+      <div class="empty-actions">
+        <a id="empty-back-link" class="btn-primary" href="/#/projects">前往后台管理</a>
+      </div>
+    </section>
+
+    <div id="dashboard" hidden>
+      <!-- 1. 首屏：开放式双栏布局，左为主计量数字，右为费用账本 -->
+      <section class="hero" aria-label="实时 Token 用量">
+        <div class="hero-top">
+          <div class="hero-identity">
+            <h1 id="project-name">项目实况</h1>
+            <p class="hero-repo" id="project-repo"></p>
+          </div>
+          <div class="range-seg" id="range" role="group" aria-label="统计区间">
+            <button type="button" data-range="today" aria-pressed="true">今天</button>
+            <button type="button" data-range="yesterday" aria-pressed="false">昨天</button>
+            <button type="button" data-range="7d" aria-pressed="false">近 7 天</button>
+            <button type="button" data-range="30d" aria-pressed="false">近 30 天</button>
+            <button type="button" data-range="all" aria-pressed="false">累计</button>
+          </div>
+        </div>
+
+        <div class="hero-body">
+          <div class="hero-primary">
+            <p class="hero-caption" id="burn-label">今日消耗 Token</p>
+            <p class="mega-token" id="tokens" aria-live="polite">—</p>
+            <p class="equiv-note" id="equiv-strip"></p>
+          </div>
+
+          <aside class="cost-ledger" aria-label="估算费用">
+            <div class="ledger-item ledger-cny">
+              <span class="ledger-label" id="cny-label">今日估算人民币</span>
+              <strong class="ledger-value" id="cost-cny">¥0.00</strong>
+            </div>
+            <div class="ledger-item ledger-usd">
+              <span class="ledger-label" id="usd-label">今日估算美元</span>
+              <strong class="ledger-value" id="cost-usd">$0.00</strong>
+            </div>
+            <div class="ledger-meta">
+              <span class="pulse-dot" id="pulse-dot" aria-hidden="true"></span>
+              <span id="live-text">监听中</span>
+              <span class="live-stamp" id="live-stamp"></span>
+            </div>
+          </aside>
+        </div>
+
+        <div class="hero-foot">
+          <p class="cum-line" id="cum-line"></p>
+          <p class="watch-line" id="watch-line"></p>
+        </div>
+      </section>
+
+      <!-- 2. 事项看板 -->
+      <section class="chapter" aria-labelledby="matters-label">
+        <div class="chapter-head">
+          <div>
+            <h2 id="matters-label">事项看板</h2>
+            <p class="chapter-sub" id="pipeline-sub">依据真实会话证据自动同步事项状态</p>
+          </div>
+          <div class="chapter-actions">
+            <span id="replay-badge" class="replay-badge" hidden>刚才的实况回放</span>
+            <div class="agent-strip">
+              <div class="agent-matrix" id="agent-matrix" aria-hidden="true"></div>
+              <span class="agent-matrix-label" id="agent-matrix-label"></span>
+            </div>
+            <button type="button" id="replay-flow" class="btn-outline" hidden>重放推进</button>
+            <button type="button" id="new-card" class="btn-outline" hidden>新建事项</button>
+          </div>
+        </div>
+
+        <div class="board" id="board"></div>
+        <div class="flow-wire" id="flow-wire" aria-live="polite"></div>
+      </section>
+
+      <!-- 3. 累计投入 -->
+      <section class="chapter" aria-labelledby="stats-grid-label">
+        <div class="chapter-head">
+          <div>
+            <h2 id="stats-grid-label">累计投入</h2>
+            <p class="chapter-sub" id="stats-grid-sub">该项目已入库的全部研发记录</p>
+          </div>
+        </div>
+        <div class="kpi-grid" id="kpi-grid"></div>
+      </section>
+
+      <!-- 4. 开发节律（42 天 × 24 小时） -->
+      <section class="chapter" aria-labelledby="heatmap-label">
+        <div class="chapter-head">
+          <div>
+            <h2 id="heatmap-label">开发节律</h2>
+            <p class="chapter-sub">近 42 天按小时记录，悬停或点击某天查看当日分布</p>
+          </div>
+          <button type="button" id="heat-play" class="btn-outline">从第 1 天快进</button>
+        </div>
+        <p class="heat-summary" id="heat-summary"></p>
+        <div class="heat-stage">
+          <div class="heat-daily-bars" id="heat-daily-bars"></div>
+          <div class="heat-grid-wrap">
+            <div class="heat-y-labels" aria-hidden="true">
+              <span>00</span><span>06</span><span>12</span><span>18</span>
+            </div>
+            <div class="heat-grid" id="heat-grid"></div>
+          </div>
+          <div class="heat-x-labels" id="heat-x-labels"></div>
+          <div class="heat-hour-bars" id="heat-hour-bars"></div>
+          <div class="heat-hour-axis" aria-hidden="true">
+            <span>0 点</span><span>6 点</span><span>12 点</span><span>18 点</span><span>24 点</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- 5. 模型分布 -->
+      <section class="chapter" aria-labelledby="models-label">
+        <div class="chapter-head">
+          <div>
+            <h2 id="models-label">模型分布</h2>
+            <p class="chapter-sub" id="models-sub">按所选区间的 Token 用量排序</p>
+          </div>
+        </div>
+        <div class="model-bars" id="model-bars"></div>
+      </section>
+
+      <footer class="footer" id="footer">基于已上报的真实推理与事项记录，每 5 秒同步一次</footer>
+    </div>
+  </main>
+
+  <dialog id="unlock-dialog">
+    <form id="login">
+      <h2>解锁管理权限</h2>
+      <p class="muted">浏览看板无需密码，仅新建、调整状态或管理分享链接时需要验证。</p>
+      <label>访问密码 <input name="password" type="password" autocomplete="current-password" required></label>
+      <p class="dialog-error" role="alert"></p>
+      <div class="actions"><button type="button" class="btn-ghost" data-close>取消</button><button type="submit" class="btn-primary">解锁</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="editor">
+    <form id="edit-form">
+      <h2 id="editor-title">编辑事项</h2>
+      <label id="new-title" hidden>标题 <input name="title" maxlength="160"></label>
+      <div id="edit-fields">
+        <label>状态 <select name="stage"></select></label>
+        <label>项目 <select name="project_id"></select></label>
+        <label>分享页标题 <input name="public_title" maxlength="160" placeholder="留空时直接显示原标题"></label>
+        <label class="checkbox-row"><input name="locked" type="checkbox"> 暂停智能体修改此事项</label>
+        <label>变更原因 <textarea name="reason" maxlength="500"></textarea></label>
+        <details><summary>变更记录</summary><ol id="history"></ol></details>
+      </div>
+      <p class="dialog-error" role="alert"></p>
+      <div class="actions"><button type="button" class="btn-ghost" data-close>取消</button><button type="submit" class="btn-primary">保存</button></div>
+    </form>
+  </dialog>
+</body>
+</html>

@@ -1,5 +1,9 @@
 # @runmarks/runmark
 
+## 0.1.11
+
+- Add Antigravity IDE, desktop app and CLI detection, installation and removal.
+
 ## 0.1.10
 
 ### Patch Changes

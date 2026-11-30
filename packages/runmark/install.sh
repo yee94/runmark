@@ -18,7 +18,7 @@ set -euo pipefail
 VERSION="0.1.10"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PATCH_OPENCODE_PY="${SCRIPT_DIR}/lib/patch_opencode_config.py"
-REGISTRY="${NPM_CONFIG_REGISTRY:-https://registry.npmjs.org/npm/}"
+REGISTRY="${NPM_CONFIG_REGISTRY:-https://registry.npmjs.org/}"
 export NPM_CONFIG_REGISTRY="$REGISTRY"
 
 CLIENTS_ARG=""
@@ -31,8 +31,9 @@ OPENCODE_VER="latest"
 CODEX_VER="latest"
 CLAUDE_COMPAT_VER="latest"
 GROK_VER="latest"
+ANTIGRAVITY_VER="latest"
 
-ALL_CLIENTS=(cursor opencode codex claude codebuddy workbuddy grok)
+ALL_CLIENTS=(cursor opencode codex claude codebuddy workbuddy grok antigravity)
 WORKBUDDY_APP_CLI="${WORKBUDDY_APP_CLI:-/Applications/WorkBuddy.app/Contents/Resources/app.asar.unpacked/cli/bin/codebuddy}"
 
 usage() {
@@ -52,7 +53,7 @@ Usage:
 
 Options:
   --clients <list>   逗号分隔 / all / installed / detected。可选：
-                       cursor, opencode, codex, claude, codebuddy, workbuddy, grok
+                       cursor, opencode, codex, claude, codebuddy, workbuddy, grok, antigravity
   --yes, -y          无交互：优先更新已装；若无已装则装探测到的宿主
   --uninstall        卸载所选客户端（OpenCode 会 patch 移除 plugin 条目）
   --cursor-version <v>         默认 latest
@@ -60,6 +61,7 @@ Options:
   --codex-version <v>          默认 latest
   --claude-compat-version <v>  默认 latest（Claude/CodeBuddy/WorkBuddy 共用）
   --grok-version <v>           默认 latest
+  --antigravity-version <v>    默认 latest
   -h, --help         显示帮助
 
 Examples:
@@ -130,6 +132,13 @@ client_detected() {
       [ -x "$HOME/.local/bin/grok" ] && return 0
       [ -x "$HOME/.grok/bin/grok" ] && return 0
       return 1
+      ;;
+    antigravity)
+      command -v agy >/dev/null 2>&1 && return 0
+      [ -x "$HOME/.local/bin/agy" ] || [ -d "$HOME/.gemini/antigravity-cli" ] ||
+        [ -d "$HOME/.gemini/antigravity-ide" ] || [ -d "$HOME/.gemini/antigravity" ] ||
+        [ -d "/Applications/Antigravity.app" ] || [ -d "/Applications/Antigravity IDE.app" ]
+      return $?
       ;;
   esac
   return 1
@@ -218,6 +227,10 @@ PY
       [ -f "$HOME/.config/agent-tracker/grok-plugin/grok-tracker-hook" ] && return 0
       return 1
       ;;
+    antigravity)
+      [ -f "$HOME/.config/runmark/antigravity/hook.mjs" ] && return 0
+      return 1
+      ;;
   esac
   return 1
 }
@@ -231,6 +244,7 @@ client_label() {
     codebuddy) echo "CodeBuddy" ;;
     workbuddy) echo "WorkBuddy" ;;
     grok) echo "Grok Build" ;;
+    antigravity) echo "Antigravity" ;;
     *) echo "$1" ;;
   esac
 }
@@ -416,7 +430,7 @@ parse_clients_list() {
       return 0
     fi
     case "$c" in
-      cursor|opencode|codex|claude|codebuddy|workbuddy|grok)
+      cursor|opencode|codex|claude|codebuddy|workbuddy|grok|antigravity)
         SELECTED+=("$c")
         ;;
       claude-code|tclaude)
@@ -482,6 +496,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --grok-version)
       GROK_VER="${2:-latest}"
+      shift 2
+      ;;
+    --antigravity-version)
+      ANTIGRAVITY_VER="${2:-latest}"
       shift 2
       ;;
     -h|--help)
@@ -771,6 +789,11 @@ for c in "${SELECTED[@]}"; do
     grok)
       if [ "$DO_UNINSTALL" = "1" ]; then uninstall_grok; else install_grok; fi
       ;;
+    antigravity)
+      ref="$(pkg_ref "@runmarks/antigravity-plugin" "$ANTIGRAVITY_VER")"
+      echo "→ Antigravity: $ref"
+      if [ "$DO_UNINSTALL" = "1" ]; then run_npx "$ref" --uninstall; else run_npx "$ref"; fi
+      ;;
   esac
   status=$?
   set -e
@@ -796,7 +819,7 @@ if [ "$DO_UNINSTALL" != "1" ]; then
   echo "  1. 确认 Server: curl \"\${RUNMARK_ENDPOINT:-http://localhost:3456}/health\""
   echo "  2. 重启已安装的客户端（Claude 系可用 /reload-plugins）"
   echo "  3. Codex / Claude 系若提示：在 App 内信任 Runmark plugin hooks"
-  echo "  4. Dashboard 会话页确认 agent=cursor|opencode|codex|claude|codebuddy|workbuddy|grok"
+  echo "  4. Dashboard 会话页确认 agent=cursor|opencode|codex|claude|codebuddy|workbuddy|grok|antigravity"
   echo "  5. 自检：跑一次会话后看 ~/.config/runmark/plugin.log；若有 \"no bun/node runtime\" 说明宿主 PATH 无运行时"
 fi
 

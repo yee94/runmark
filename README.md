@@ -21,11 +21,12 @@
 
 ### ✨ Features
 
-- 📡 **Unified collection & review** — Aggregates sessions from Cursor, OpenCode, Codex, Claude Code, CodeBuddy, WorkBuddy, Grok Build and other AI coding clients into one place. Review usage, cost, and full conversation content across all your machines.
+- 📡 **Unified collection & review** — Review usage, costs, and conversations from Cursor, OpenCode, Codex, Claude Code, CodeBuddy, WorkBuddy, Grok Build, and Antigravity in one place.
 - 📝 **AI-powered summaries** — Automatically summarizes your AI conversations, so you can quickly see what was done and keep handoff notes up to date.
 - 🔗 **Open API & SDK** — Standard ingest and query APIs let you plug Runmark into any agent or automation workflow.
 - 📊 **Usage & cost insight** — Aggregates tokens, cost, model, and client distribution over today / this week / this month windows, so you always know where the money goes.
 - 📋 **Matter archive** — Persists work outcomes and handoff-able items across sessions. Focus on "what was done" instead of scrolling through sessions.
+- 📈 **Live project boards** — Track repository-level Token usage, USD/CNY costs, model distribution, activity, and work in progress. [Set up and share a project board](#live-project-boards).
 - 🧠 **Layered memory** — Keep preferences and decisions per global / project scope, shared across machines, with optional named-Agent memories. A short index for discovery, details read on demand; see [Memory](docs/memory.md).
 - 🔍 **Call-chain tracing** — A dense trace view that walks back through the messages, reasoning turns, and tool calls of a single conversation.
 - 💰 **Cursor billing sync** — Integrates the Cursor Usage API and reconciles it against local telemetry for an official billing perspective.
@@ -73,6 +74,7 @@ Two steps: **deploy the server first**, then **install the client plugins** on e
 | Path | Where to start |
 |------|----------------|
 | Cursor / OpenCode / Codex / Claude Code / CodeBuddy / WorkBuddy / Grok Build | [Install clients](#2-install-clients) |
+| Antigravity IDE / desktop app / `agy` CLI | [Install from source](#antigravity) |
 | magpie / OTLP tools | [Configure magpie and other OTLP tools](#3-configure-magpie-or-any-otlp-tool) — no Runmark plugin needed |
 
 ### 1. Deploy the server
@@ -216,6 +218,18 @@ npx -p @runmarks/runmark runmark
 
 Available clients: `cursor` · `opencode` · `codex` · `claude` · `codebuddy` · `workbuddy` · `grok` · `all` · `installed` · `detected`. With no arguments it auto-detects and prompts interactively (preselecting and updating what's already installed).
 
+#### Antigravity
+
+Antigravity support requires macOS or Linux, Node.js 18+, and Runmark Server 0.2.55 or later. Configure `~/.config/runmark/env` as above, then run these commands from the repository root while the npm release is pending:
+
+```bash
+bun install --frozen-lockfile
+bun --filter @runmarks/antigravity-plugin build
+node packages/plugin-antigravity/bin/install.mjs
+```
+
+Restart Antigravity, start a new conversation, and filter the Dashboard sessions by `agent=antigravity`. The `agy` CLI can also show the loaded hooks with `/hooks`. Recognized local transcripts supply replies and per-request Token usage. Tool arguments and output are off by default. See the [Antigravity plugin guide](packages/plugin-antigravity/README.md) for isolated ACP profiles, collection controls, and removal.
+
 ### 3. Configure magpie or any OTLP tool
 
 Open **Dashboard → Help center → OTLP ingestion (magpie and others)**: `http://<server-address>:3456/#/help/otlp`. The page fills in the current server address and API key for you.
@@ -236,6 +250,14 @@ Other tools that need a full Traces URL use `http://<server-address>:3456/v1/tra
 
 After one new call, open the Dashboard sessions page and filter by the agent name reported by the tool. What you see depends on what the tool actually reports. See the [user guide](packages/server/public/help/otlp.md) and the [protocol notes](docs/otlp.md).
 
+## Live project boards
+
+On Runmark Server 0.2.58 or later, sign in to the Dashboard, open **项目实况** (Live project boards), and generate a board for a repository already reported by a client. The preview shows Token usage, USD and CNY costs, a 42-day activity heatmap, model totals grouped across providers, and four matter stages (In progress, In review, Blocked, and Done).
+
+With automatic Agent runs enabled and a model configured for the **事项状态维护** (Matter Workflow) agent, new conversations on enabled boards can create cards and update their stages. The server checks for stale cards every five minutes. Cards in progress move to review after 90 minutes without new evidence, and cards in review move to Done after 30 minutes. Lock a card to keep its stage under manual control.
+
+Use **分享** (Share) to create a 24-hour read-only link. Individual links can be revoked through the [project board API](skills/runmark/references/api-map.md). Enabled boards also have an anonymous preview that shows the project name, usage, and card titles. The public board list includes the repository identifier. A public card title overrides the original title in both read-only views. Disable a board to close both views and pause automatic tracking.
+
 ## Development
 
 ```bash
@@ -251,6 +273,7 @@ Key packages:
 - `packages/plugin-codex` — Codex hook plugin
 - `packages/plugin-claude-compat` — Plugin Marketplace package for Claude Code / CodeBuddy / WorkBuddy (product selected via `--runtime`; idempotent `npx` upgrades)
 - `packages/plugin-grok` — Grok Build user-level hooks plugin (`~/.grok/hooks`, reads local sessions on Stop)
+- `packages/plugin-antigravity` — shared hooks for Antigravity IDE, desktop app, and CLI
 - `packages/hook-cursor` — Cursor hook
 - `shared` — shared types, pricing, and utilities
 - `skills/agent-tracker-setup` / `skills/agent-tracker-clients` — server deploy / client install skills

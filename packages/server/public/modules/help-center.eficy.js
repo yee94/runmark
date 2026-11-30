@@ -61,6 +61,13 @@ const ARTICLES = [
     summary: '安装 Grok Build 用户级 Hooks；上报地址与 API Key 请先参考统一接入配置。',
   },
   {
+    id: 'antigravity',
+    title: 'Antigravity 安装配置',
+    path: '/help/antigravity.md',
+    eyebrow: 'Antigravity Hooks',
+    summary: '通过共享 Hook 接入 Antigravity IDE、桌面 App 和 agy CLI。',
+  },
+  {
     id: 'otlp',
     title: 'OTLP 接入（magpie 等）',
     path: '/help/otlp.md',

@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## 0.2.58 (Server) - 2026-11-30
+
+- Add opt-in repository-level live boards with Token usage, USD/CNY costs, a 42-day activity heatmap, and model totals grouped across providers.
+- Track matters in four stages with conversation-based updates, manual locks, and background timeout transitions. Keep preview and share requests read-only and require authentication for board management.
+- Add expiring, revocable read-only board links and public titles for cards.
+- Accept Antigravity telemetry, including repeated prompts, per-request Token counts and late-arriving tool output. Add the client icon and installation help.
+
 ## 0.2.54 (Server) - 2026-11-17
 
 - Include the monthly payload storage, updater safeguards and mobile Dashboard improvements below; keep the public DeepSeek provider and model defaults unchanged.

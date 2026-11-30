@@ -23,6 +23,7 @@ tags:
   - name: cursor
   - name: agents
   - name: matters
+  - name: project-boards
   - name: system-config
   - name: help
 
@@ -45,6 +46,8 @@ paths:
     post:
       tags: [auth]
       summary: Dashboard 登录（password = 服务端访问密码，Set-Cookie at_session）
+      parameters:
+        - { name: scope, in: query, schema: { type: string, enum: [project-board] }, description: 公开 Dashboard 下也校验密码并签发会话 Cookie，用于看板管理 }
       requestBody:
         required: true
         content:
@@ -67,6 +70,183 @@ paths:
       responses:
         "200":
           description: ok
+
+  /v1/project-boards:
+    get:
+      tags: [project-boards]
+      summary: 匿名列出已启用看板的 ID、名称、仓库标识和创建时间
+      responses:
+        '200': { description: 看板数组 }
+    post:
+      tags: [project-boards]
+      summary: 生成并启用指定 Git 仓库的看板（需管理鉴权）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [project_id]
+              properties:
+                project_id: { type: string }
+      responses:
+        '200': { description: 已有看板 }
+        '201': { description: 已生成看板 }
+        '400': { description: 仓库项目无效 }
+
+  /v1/project-boards/admin:
+    get:
+      tags: [project-boards]
+      summary: 列出已生成看板的启用状态、用量和事项统计（需管理鉴权）
+      responses:
+        '200': { description: 管理摘要数组 }
+
+  /v1/project-boards/candidates:
+    get:
+      tags: [project-boards]
+      summary: 列出可生成看板的 Git 仓库项目（需管理鉴权）
+      responses:
+        '200': { description: 项目数组，含 ID、仓库标识、生成和启用状态 }
+
+  /v1/project-boards/{project}:
+    parameters:
+      - $ref: '#/components/parameters/ProjectBoardId'
+    get:
+      tags: [project-boards]
+      summary: 读取已启用看板，匿名访问返回只读视图
+      parameters:
+        - $ref: '#/components/parameters/ProjectBoardRange'
+      responses:
+        '200': { description: 项目用量、费用、节律、模型、事项和状态变化；can_edit 表示管理权限 }
+        '400': { description: 统计区间无效 }
+        '404': { description: 看板不存在或已停用 }
+    patch:
+      tags: [project-boards]
+      summary: 启用或停用看板（需管理鉴权）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [enabled]
+              properties:
+                enabled: { type: boolean }
+      responses:
+        '200': { description: 已更新的看板元数据 }
+        '404': { description: 看板不存在 }
+    delete:
+      tags: [project-boards]
+      summary: 移除看板及其分享链接（需管理鉴权）
+      responses:
+        '200': { description: 已移除看板 }
+        '404': { description: 看板不存在 }
+
+  /v1/project-boards/{project}/matters:
+    parameters:
+      - $ref: '#/components/parameters/ProjectBoardId'
+    post:
+      tags: [project-boards]
+      summary: 在已生成的看板上创建事项（需管理鉴权）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [title]
+              properties:
+                title: { type: string, minLength: 1, maxLength: 160 }
+      responses:
+        '200': { description: 匹配到同名事项 }
+        '201': { description: 已创建事项 }
+        '400': { description: 标题无效 }
+        '404': { description: 看板不存在 }
+
+  /v1/project-boards/{project}/matters/{matter}:
+    parameters:
+      - $ref: '#/components/parameters/ProjectBoardId'
+      - $ref: '#/components/parameters/ProjectBoardMatterId'
+    patch:
+      tags: [project-boards]
+      summary: 修改事项状态、锁定、公开标题或归属项目（需管理鉴权）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [revision, reason]
+              properties:
+                revision: { type: integer, minimum: 0 }
+                reason: { type: string, minLength: 1, maxLength: 500 }
+                stage: { type: string, enum: [doing, review, blocked, done] }
+                locked: { type: boolean }
+                public_title: { type: string, nullable: true, maxLength: 160 }
+                project_id: { type: string }
+      responses:
+        '200': { description: 变更结果 }
+        '400': { description: 变更参数无效 }
+        '404': { description: 事项不属于当前项目或不存在 }
+        '409': { description: 版本冲突，刷新后重试 }
+
+  /v1/project-boards/{project}/matters/{matter}/history:
+    parameters:
+      - $ref: '#/components/parameters/ProjectBoardId'
+      - $ref: '#/components/parameters/ProjectBoardMatterId'
+    get:
+      tags: [project-boards]
+      summary: 读取事项状态历史及证据（需管理鉴权）
+      responses:
+        '200': { description: 状态历史数组 }
+        '404': { description: 事项不属于当前项目或不存在 }
+
+  /v1/project-boards/{project}/shares:
+    parameters:
+      - $ref: '#/components/parameters/ProjectBoardId'
+    get:
+      tags: [project-boards]
+      summary: 列出看板尚未过期的分享链接（需管理鉴权）
+      responses:
+        '200': { description: 分享数组，含 id、path、created_at、expires_at }
+    post:
+      tags: [project-boards]
+      summary: 创建只读签名链接（需管理鉴权）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [hours]
+              properties:
+                hours: { type: integer, enum: [1, 24, 168, 720] }
+      responses:
+        '201': { description: 分享元数据及页面 path，凭据在 path 的 URL 片段中 }
+        '400': { description: 看板不可分享或有效期无效 }
+
+  /v1/project-boards/{project}/shares/{share}:
+    parameters:
+      - $ref: '#/components/parameters/ProjectBoardId'
+      - { name: share, in: path, required: true, schema: { type: string }, description: 分享 ID }
+    delete:
+      tags: [project-boards]
+      summary: 撤销分享链接（需管理鉴权）
+      responses:
+        '200': { description: 已撤销 }
+        '404': { description: 链接不存在 }
+
+  /v1/public/project-board:
+    get:
+      tags: [project-boards]
+      summary: 用分享链接凭据读取只读看板
+      security: [{ ProjectBoardShareAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/ProjectBoardRange'
+      responses:
+        '200': { description: 只读看板及 expires_at；事项使用公开标题或原始标题 }
+        '400': { description: 统计区间无效 }
+        '404': { description: 链接无效、过期、已撤销或看板已停用 }
 
   /health:
     get:
@@ -1336,12 +1516,32 @@ components:
             properties:
               query: { type: string, minLength: 1, maxLength: 500 }
   securitySchemes:
+    ProjectBoardShareAuth:
+      type: http
+      scheme: bearer
+      description: 项目看板分享链接中 share= 后面的完整签名凭据
     ApiKeyAuth:
       type: apiKey
       in: header
       name: X-API-Key
 
   parameters:
+    ProjectBoardId:
+      name: project
+      in: path
+      required: true
+      schema: { type: string }
+      description: 项目看板 ID，由看板列表或候选项目接口返回
+    ProjectBoardMatterId:
+      name: matter
+      in: path
+      required: true
+      schema: { type: string }
+      description: 管理视图中的事项 ID
+    ProjectBoardRange:
+      name: range
+      in: query
+      schema: { type: string, enum: [today, yesterday, 7d, 30d, all], default: today }
     MemoryScope:
       name: scope
       in: query

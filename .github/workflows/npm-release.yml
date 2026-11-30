@@ -50,6 +50,7 @@ jobs:
           bun run --filter @runmarks/opencode-plugin build
           bun run --filter @runmarks/codex-plugin build
           bun run --filter @runmarks/grok-plugin build
+          bun run --filter @runmarks/antigravity-plugin build
           bun run --filter @runmarks/claude-compat-plugin build
           bun run --filter @runmarks/cursor-hooks build
 
@@ -76,6 +77,7 @@ jobs:
 
           # Reconcile anything changeset reported but npmjs does not list yet.
           pkgs=(
+            packages/plugin-antigravity
             packages/runmark
             packages/plugin-opencode
             packages/plugin-codex

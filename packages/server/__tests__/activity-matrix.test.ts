@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
+import { formatTokens } from "../public/modules/model-format.js";
 
 const html = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
 const compiler = new Bun.Transpiler({ loader: "jsx", tsconfig: { compilerOptions: { jsx: "react", jsxFactory: "h" } } });
@@ -8,11 +9,10 @@ const compiler = new Bun.Transpiler({ loader: "jsx", tsconfig: { compilerOptions
 test.each([
   [0, "0"], [725, "725"], [12_500, "12.5K"], [12_800_000, "12.8M"], [1_048_832_725, "1.05B"],
 ])("activity tooltip abbreviates %s as %s", (tokens, expected) => {
-  const start = html.indexOf("function formatTokens(");
-  const formatter = html.slice(start, html.indexOf("function formatCost(", start));
   const tooltipStart = html.indexOf("const ActivityTooltip =");
   const tooltip = html.slice(tooltipStart, html.indexOf("// 全部日行模型", tooltipStart));
-  const render = runInNewContext(compiler.transformSync(formatter + tooltip) + "\nActivityTooltip", {
+  const render = runInNewContext(compiler.transformSync(tooltip) + "\nActivityTooltip", {
+    formatTokens,
     component: (fn: unknown) => fn,
     activityHover: { value: { key: "2026-11-03", tokens, x: 100, y: 100 } },
     h: (type: unknown, props: unknown, ...children: unknown[]) => ({ type, props, children }),

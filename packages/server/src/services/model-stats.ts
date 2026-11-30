@@ -40,7 +40,7 @@ function compareModelNames(a: string, b: string): number {
 }
 
 /** 全部来源先确定同一展示名，避免同一模型在不同日期因写法不同而拆成多个图例。 */
-function groupModelSources<T extends Pick<ModelStatsRow, "model" | "provider">>(rows: T[]) {
+export function groupModelSources<T extends Pick<ModelStatsRow, "model" | "provider">>(rows: T[]) {
   const groups = new Map<string, { model: string; sources: T[] }>();
   for (const row of rows) {
     const identity = modelIdentity(row.model, row.provider);

@@ -254,6 +254,18 @@ describe("monthly SQLite storage public interfaces", () => {
     expect(JSON.parse(command("verify", "--db", path).out).references).toBe(2);
   });
 
+  it("fills a missing tool output without overwriting the externalized result", async () => {
+    const { path, db, app } = fixture();
+    expect(command("enable", "--db", path).code).toBe(0);
+    const event = { type: "tool.result", session_id: "tool-output", call_id: "step:2", tool_name: "read_file", duration_ms: 0, created_at: "2026-06-01T00:00:00Z" };
+    const output = "延迟结果".repeat(3000);
+    await ingest(app, [event, { ...event, tool_name: "other_tool", output_text: "wrong" }, { ...event, output_text: output }, { ...event, output_text: "replacement" }]);
+    expect(await (await app.request("/v1/sessions/tool-output/tool-calls")).json())
+      .toEqual([expect.objectContaining({ tool_name: "read_file", output_text: output })]);
+    expect(db.query("SELECT output_text FROM tool_calls WHERE session_id = 'tool-output'").get())
+      .toEqual({ output_text: null });
+  });
+
   it("preserves cross-month token/cost statistics and original user messages during migration and rollback", async () => {
     const { path, app } = fixture();
     const content = "用户原文".repeat(3000);

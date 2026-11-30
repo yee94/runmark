@@ -285,7 +285,7 @@
       { k: 'custom', label: '自定义' },
     ]
 
-    const VALID_TABS = ['summary', 'models', 'sessions', 'agent-config', 'agent-runs', 'matters', 'memories', 'system-config', 'help']
+    const VALID_TABS = ['summary', 'models', 'sessions', 'projects', 'agent-config', 'agent-runs', 'matters', 'memories', 'system-config', 'help']
 
     function statsQueryString() {
       const range = statsRange.value
@@ -870,20 +870,7 @@
     }
 
     // ─── Formatters ───
-    function formatTokens(n) {
-      if (n == null) return '0'
-      if (n >= 1_000_000_000) return (n / 1_000_000_000).toFixed(2) + 'B'
-      if (n >= 1_000_000) return (n / 1_000_000).toFixed(1) + 'M'
-      if (n >= 1_000) return (n / 1_000).toFixed(1) + 'K'
-      return String(n)
-    }
-
-    function formatCost(cny) {
-      if (cny == null) return '¥0.00'
-      if (cny >= 1000) return '¥' + cny.toFixed(2)
-      if (cny >= 1) return '¥' + cny.toFixed(2)
-      return '¥' + cny.toFixed(4)
-    }
+    const { formatTokens, formatCost } = await loadModule('./modules/model-format.js')
 
     function formatDuration(ms) {
       if (ms == null) return '—'
@@ -1000,123 +987,10 @@
       return parts.year + '-' + parts.month + '-' + parts.day + ' ' + parts.hour + ':' + parts.minute
     }
 
-    /** 模型图标匹配逻辑（对齐 shared/model-id canonicalize，长名优先） */
-    const MODEL_ICON_BASE = [
-      'claudecodeinternal', 'codexinternal', 'codebuddy', 'geminicli',
-      'claude', 'composer', 'cursor', 'deepseek', 'doubao', 'gemini', 'gemma',
-      'glm', 'gpt', 'grok', 'hunyuan', 'hy', 'imate', 'kimi', 'knot', 'longcat',
-      'minimax', 'qwen', 'seed', 'tapd', 'with', 'yuanbao', 'claw', 'echo', 'gongfeng'
-    ];
-    const MODEL_ICON_NAMES = MODEL_ICON_BASE.slice().sort((a, b) => b.length - a.length);
-    const MODEL_ICON_EXT = {}
-    MODEL_ICON_BASE.forEach((name) => {
-      MODEL_ICON_EXT[name] = name === 'knot' || name === 'cursor' ? 'png' : 'svg'
-    })
-    MODEL_ICON_EXT.unknown = 'svg'
-    /** 品牌别名 → 已有图标文件（对齐 model-id / 定价族） */
-    const MODEL_ICON_ALIASES = {
-      hy3: 'hy',
-      hunyuan3: 'hy',
-      hunyuan: 'hy',
-      moonshot: 'kimi',
-      anthropic: 'claude',
-      openai: 'gpt',
-      xai: 'grok',
-      google: 'gemini',
-      aliyun: 'qwen',
-      zhipu: 'glm',
-    }
-    const MODEL_CHANNEL_SUFFIXES = [
-      '-volc-ioa', '-ioa', '-official', '-external', '-internal', '-preview',
-    ]
-
-    function normalizeModelKey(name) {
-      return String(name || '').trim().toLowerCase()
-    }
-
-    function stripModelName(name) {
-      return normalizeModelKey(name).replace(/[^a-z0-9]/g, '')
-    }
-
-    /** 对齐 shared canonicalizeModelId：剥渠道后缀后再匹配品牌图标 */
-    function canonicalizeModelForIcon(model) {
-      let current = normalizeModelKey(model).replace(/[._]/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '')
-      let changed = true
-      while (changed) {
-        changed = false
-        for (const suffix of MODEL_CHANNEL_SUFFIXES) {
-          if (current.endsWith(suffix) && current.length > suffix.length) {
-            current = current.slice(0, -suffix.length)
-            changed = true
-            break
-          }
-        }
-      }
-      if (/(^|-)\d+m$/.test(current)) current = current.replace(/-\d+m$/, '')
-      if (MODEL_ICON_ALIASES[current]) return MODEL_ICON_ALIASES[current]
-      // hy3 / hunyuan-3 等短别名
-      if (current === 'hy3' || current === 'hunyuan-3' || current === 'hunyuan3') return 'hy'
-      return current
-    }
-
-    function modelIconFile(icon) {
-      const mapped = MODEL_ICON_ALIASES[icon] || icon
-      const ext = MODEL_ICON_EXT[mapped] || 'svg'
-      return '/model-icons/' + mapped + '.' + ext
-    }
-
-    function matchIconFromStripped(stripped) {
-      if (!stripped) return null
-      const key = stripped.toLowerCase()
-      for (const icon of MODEL_ICON_NAMES) {
-        const iconKey = icon.toLowerCase()
-        if (key.includes(iconKey)) return icon
-      }
-      if (key.length >= 3) {
-        for (const icon of MODEL_ICON_NAMES) {
-          const iconKey = icon.toLowerCase()
-          if (iconKey.includes(key)) return icon
-        }
-      }
-      let best = null
-      let bestLen = 0
-      for (const icon of MODEL_ICON_NAMES) {
-        const iconKey = icon.toLowerCase()
-        let prefixLen = 0
-        const minLen = Math.min(key.length, iconKey.length)
-        for (let i = 0; i < minLen; i++) {
-          if (key[i] !== iconKey[i]) break
-          prefixLen++
-        }
-        if (prefixLen >= 3 && prefixLen > bestLen) {
-          bestLen = prefixLen
-          best = icon
-        }
-      }
-      return best
-    }
-
-    function resolveModelIconUrl(modelName, providerName) {
-      const keys = []
-      const canonical = canonicalizeModelForIcon(modelName)
-      const modelKey = stripModelName(canonical)
-      const rawKey = stripModelName(modelName)
-      const providerKey = stripModelName(providerName)
-      if (modelKey) keys.push(modelKey)
-      if (rawKey && rawKey !== modelKey) keys.push(rawKey)
-      if (providerKey) keys.push(providerKey)
-      if (modelKey && providerKey) keys.push(providerKey + modelKey, modelKey + providerKey)
-      for (const stripped of keys) {
-        const icon = matchIconFromStripped(stripped)
-        if (icon) return modelIconFile(icon)
-      }
-      // o 系列（o3 / o4-mini）归到 gpt
-      if (/(^|-)o\d/.test(canonical) || /^o\d/.test(modelKey)) return modelIconFile('gpt')
-      return modelIconFile('unknown')
-    }
+    const { normalizeModelKey, resolveModelIconUrl } = await loadModule('./modules/model-icons.js')
 
     /** Agent 客户端图标（会话列表 / 总览 Agent 列） */
-    const AGENT_ICON_NAMES = ['opencode', 'cursor', 'codebuddy', 'workbuddy', 'claude', 'codex', 'grok']
+    const AGENT_ICON_NAMES = ['opencode', 'cursor', 'codebuddy', 'workbuddy', 'claude', 'codex', 'grok', 'antigravity']
     const AGENT_LABELS = {
       opencode: 'OpenCode',
       yuri: 'Yuri',
@@ -1128,6 +1002,7 @@
       claudecode: 'Claude',
       codex: 'Codex',
       grok: 'Grok',
+      antigravity: 'Antigravity',
     }
     function resolveAgentIconUrl(agentName) {
       const key = normalizeModelKey(agentName)
@@ -1954,6 +1829,7 @@
     const loadedAgentRuns = signal(false)
     const loadedSystemConfig = signal(false)
     const loadedMatters = signal(false)
+    const loadedProjectBoards = signal(false)
     const loadedMemories = signal(false)
     const loadedHelpCenter = signal(false)
 
@@ -2192,6 +2068,29 @@
       return <MattersPage />
     })
 
+    // ─── Project boards admin page ───
+    let ProjectBoardsPage = null
+    async function loadProjectBoardsPage() {
+      if (ProjectBoardsPage) return
+      const mod = await loadModule('./modules/project-boards.eficy.js?v=project-boards-admin-20261130-4')
+      ProjectBoardsPage = mod.createProjectBoardsPage({
+        apiFetch,
+        activeTab,
+        SectionTitle,
+        EmptyState,
+        formatTokens,
+        formatCost,
+        formatDateTime,
+        formatRelativeTime,
+      })
+      loadedProjectBoards.value = true
+    }
+
+    const ProjectBoardsPageWrapper = component(() => {
+      if (!loadedProjectBoards.value) return null
+      return <ProjectBoardsPage />
+    })
+
     let MemoriesPage = null
     async function loadMemoriesPage() {
       if (MemoriesPage) return
@@ -2209,7 +2108,7 @@
     let HelpCenterPage = null
     async function loadHelpCenterPage() {
       if (HelpCenterPage) return
-      const mod = await loadModule('./modules/help-center.eficy.js?v=runmark-env-20261029')
+      const mod = await loadModule('./modules/help-center.eficy.js?v=antigravity-20261125')
       HelpCenterPage = mod.createHelpCenterPage({
         apiFetch,
         selectedHelpArticleId,
@@ -2231,6 +2130,7 @@
       if (activeTab.value === 'sessions' && routeSessionId.value) return
       const loaders = {
         summary: loadSummaryPanels, models: loadModelsPage, sessions: loadSessionsListPage,
+        projects: loadProjectBoardsPage,
         'agent-config': loadAgentConfigPage, 'agent-runs': loadAgentRunsPage,
         'system-config': loadSystemConfigPage, matters: loadMattersPage,
         memories: loadMemoriesPage, help: loadHelpCenterPage,
@@ -2468,6 +2368,7 @@
               <NavItem tab="summary" label="总览" icon={<LayoutIcon />} />
               <NavItem tab="models" label="模型" icon={<CpuIcon />} />
               <NavItem tab="sessions" label="会话" icon={<ListIcon />} />
+              <NavItem tab="projects" label="项目实况" icon={<LayoutIcon />} />
               <NavItem tab="matters" label="事项归档" icon={<ArchiveIcon />} />
               <NavItem tab="memories" label="记忆" icon={<Brain size={14} />} />
               <div className="sidebar-spacer" />
@@ -2520,6 +2421,10 @@
 
               {activeTab.value === 'sessions' && !routeSessionId.value ? (
                 <SessionsListPageWrapper />
+              ) : null}
+
+              {activeTab.value === 'projects' && !routeSessionId.value ? (
+                <ProjectBoardsPageWrapper />
               ) : null}
 
               {activeTab.value === 'agent-config' && !routeSessionId.value ? (

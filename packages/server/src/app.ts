@@ -11,6 +11,7 @@ import { createOtlpRoute } from "./routes/otlp";
 import { createAuthRoute } from "./routes/auth";
 import { createSessionsRoute, createTurnsRoute, createPricingRoute, createStatsRoute } from "./routes/sessions";
 import { createSessionSharesRoute, createPublicSessionSharesRoute } from "./routes/session-shares";
+import { createProjectBoardRoute } from "./routes/project-board";
 import { createCursorRoute } from "./routes/cursor";
 import { createAgentsRoute } from "./routes/agents";
 import { createMemoriesRoute } from "./routes/memories";
@@ -18,12 +19,13 @@ import { createHelpRoute } from "./routes/help";
 import { createUpdateRoute } from "./routes/update";
 import { startCursorScheduler } from "./services/cursorScheduler";
 import { AgentThrottleScheduler } from "./services/agentScheduler";
-import { getAgentRuntime } from "./services/agents";
+import { getAgentRuntime, MATTER_WORKFLOW_AGENT_ID } from "./services/agents";
+import { ProjectBoard } from "./services/project-board";
 import type { IngestEvent } from "@agent-tracker/shared";
 
-function requireAuth(cfg: ServerConfig, validKeys: Set<string>) {
+function requireAuth(cfg: ServerConfig, validKeys: Set<string>, allowPublicDashboard = true) {
   return async (c: Context, next: Next) => {
-    if (!isRequestAuthenticated(c, validKeys, cfg.publicDashboard)) {
+    if (!isRequestAuthenticated(c, validKeys, allowPublicDashboard && cfg.publicDashboard)) {
       return c.json({ error: "Unauthorized" }, 401);
     }
     await next();
@@ -105,6 +107,18 @@ export function createApp(config?: ServerConfig) {
   app.use("/v1/agent-runs", authGuard);
   app.use("/v1/matters", authGuard);
   app.use("/v1/matters/*", authGuard);
+  const projectBoardGuard = requireAuth(cfg, validKeys, false);
+  const projectBoardAccess = async (c: Parameters<typeof projectBoardGuard>[0], next: Parameters<typeof projectBoardGuard>[1]) => {
+    const pathname = new URL(c.req.url).pathname;
+    const isPublicRead = c.req.method === "GET" && (
+      pathname === "/v1/project-boards" ||
+      (/^\/v1\/project-boards\/[^/]+$/.test(pathname) && pathname !== "/v1/project-boards/candidates" && pathname !== "/v1/project-boards/admin")
+    );
+    if (isPublicRead) return next();
+    return projectBoardGuard(c, next);
+  };
+  app.use("/v1/project-boards", projectBoardAccess);
+  app.use("/v1/project-boards/*", projectBoardAccess);
   app.use("/v1/system-config", authGuard);
   app.use("/v1/system-config/*", authGuard);
   app.use("/v1/system-update", authGuard);
@@ -113,6 +127,19 @@ export function createApp(config?: ServerConfig) {
   const { app: cursorRoute, service: cursorService } = createCursorRoute(db, cfg, getLogger(), validKeys);
   const agentRuntime = getAgentRuntime(db, cfg, getLogger());
   const agentScheduler = new AgentThrottleScheduler(agentRuntime, cfg, getLogger());
+  const projectBoard = new ProjectBoard(db);
+  const resumeMatterWorkflow = () => {
+    if (!cfg.agentAutoRunEnabled) return;
+    const agent = agentRuntime.listAgents().find(({ id }) => id === MATTER_WORKFLOW_AGENT_ID);
+    if (!agent?.enabled) return;
+    const boards = projectBoard.generatedBoards(true);
+    if (!boards.length) return;
+    projectBoard.syncLegacyMatters();
+    for (const { project_id } of boards) projectBoard.autoAdvanceStaleMatters(project_id);
+    if (!agentRuntime.isAgentRunning(MATTER_WORKFLOW_AGENT_ID)) {
+      agentScheduler.resumeMatterWorkflow(projectBoard.pendingSessions());
+    }
+  };
 
   const onIngested = (events: IngestEvent[]) => {
     const sessionIds = [...new Set(
@@ -153,6 +180,7 @@ export function createApp(config?: ServerConfig) {
   app.route("/", otlpRoute);
   app.route("/", authRoute);
   app.route("/", publicSessionSharesRoute);
+  app.route("/", createProjectBoardRoute(db, cfg.apiKey, validKeys));
   app.route("/", sessionsRoute);
   app.route("/", sessionSharesRoute);
   app.route("/", turnsRoute);
@@ -213,5 +241,5 @@ export function createApp(config?: ServerConfig) {
     return c.json({ message: "Runmark API running. Dashboard not found at /public/index.html" });
   });
 
-  return { app, db, config: cfg };
+  return { app, db, config: cfg, resumeMatterWorkflow };
 }

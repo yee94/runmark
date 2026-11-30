@@ -1,6 +1,6 @@
 import type { IngestEvent, FileLogger } from "@agent-tracker/shared";
 import type { ServerConfig } from "../config";
-import { AgentRunBusyError, MEMORY_EXTRACTION_AGENT_ID, type AgentRuntime } from "./agents";
+import { AgentRunBusyError, MATTER_WORKFLOW_AGENT_ID, MEMORY_EXTRACTION_AGENT_ID, type AgentRuntime } from "./agents";
 import {
   parseSchedule,
   type ScheduleMode,
@@ -66,7 +66,10 @@ export class AgentThrottleScheduler {
       if (!agent.enabled) continue;
       const trigger = this.chatEventTrigger(agent.triggers);
       if (!trigger) continue;
-      const targets = agent.id === MEMORY_EXTRACTION_AGENT_ID
+      const targets = agent.id === MATTER_WORKFLOW_AGENT_ID
+        ? [...new Set(events.filter((event) => event.type === "session.updated" || (event.type === "message" &&
+          (event.role === "user" || event.role === "assistant") && typeof event.content === "string" && event.content.trim())).map((event) => event.session_id).filter(Boolean))]
+        : agent.id === MEMORY_EXTRACTION_AGENT_ID
         ? [...new Set(events.filter((event) => event.type === "message"
           && (event.role === "user" || event.role === "assistant")
           && typeof event.content === "string" && event.content.trim())
@@ -74,6 +77,13 @@ export class AgentThrottleScheduler {
         : sessionIds;
       if (targets.length) this.scheduleAgent(agent.id, targets, trigger);
     }
+  }
+
+  resumeMatterWorkflow(sessionIds: string[]): void {
+    if (!this.config.agentAutoRunEnabled || !sessionIds.length) return;
+    const agent = this.runtime.listAgents().find(({ id, enabled }) => id === MATTER_WORKFLOW_AGENT_ID && enabled);
+    const trigger = agent && this.chatEventTrigger(agent.triggers);
+    if (trigger) this.scheduleAgent(MATTER_WORKFLOW_AGENT_ID, sessionIds, trigger);
   }
 
   private chatEventTrigger(triggers: unknown): ChatEventTrigger | null {

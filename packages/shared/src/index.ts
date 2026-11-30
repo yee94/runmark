@@ -72,6 +72,8 @@ export interface IngestMessageEvent {
   type: "message";
   session_id: string;
   message_id: string;
+  /** 客户端多条采集路径共享稳定消息 ID 时，可不按正文合并用户消息。 */
+  dedupe_by_content?: false;
   role: "user" | "assistant" | "system" | "tool" | "reasoning";
   /** Plain text or JSON-serializable content. */
   content?: string | Record<string, unknown>;

@@ -7,8 +7,11 @@ const source = (file: string) => readFileSync(new URL(`../public/${file}`, impor
 const compiler = new Bun.Transpiler({ loader: "jsx", tsconfig: { compilerOptions: { jsx: "react", jsxFactory: "h" } } });
 const text = (node: any): string => node == null ? "" : typeof node !== "object" ? String(node) : Array.isArray(node) ? node.map(text).join("") : node.children ? node.children.map(text).join("") : text(node.value);
 const images = (node: any): any[] => node == null || typeof node !== "object" ? [] : Array.isArray(node) ? node.flatMap(images) : node.type === "img" ? [node] : (node.children || []).flatMap(images);
-const formatAgentLabel = (id: string) => ({ opencode: "OpenCode", codex: "Codex" }[id] || id || "—");
-const resolveAgentIconUrl = (id: string) => ["opencode", "codex"].includes(id) ? `/agent-icons/${id}.svg` : null;
+const html = source("index.html");
+const branding = html.slice(html.indexOf("const AGENT_ICON_NAMES"), html.indexOf("/** 将消息内容"));
+const { formatAgentLabel, resolveAgentIconUrl } = runInNewContext(branding + "\n({ formatAgentLabel, resolveAgentIconUrl })", {
+  normalizeModelKey: (value: string) => String(value || "").toLowerCase(),
+});
 
 test("client source Dashboard modules and entrypoint remain valid JSX", () => {
   for (const file of ["modules/sessions-list.eficy.js", "modules/session-detail.eficy.js", "modules/summary.eficy.js"]) {
@@ -42,6 +45,7 @@ test("session rows display the stored Agent without an independent source label"
     ["opencode", ["yuri"], false, "OpenCode", ["/agent-icons/opencode.svg"]],
     ["opencode", [], true, "OpenCode", ["/agent-icons/opencode.svg"]],
     ["opencode", undefined, undefined, "OpenCode", ["/agent-icons/opencode.svg"]],
+    ["antigravity", ["antigravity"], false, "Antigravity", ["/agent-icons/antigravity.svg"]],
   ] as const) {
     const tree = row({ session: { value: { id: "session", agent, client_ids: clients, has_unknown_client: unknown } } });
     const column = tree.children.find((child: any) => child?.props?.className === "session-agent-col");
@@ -86,13 +90,8 @@ test("session detail has only Agent, without separate client source labels", () 
 });
 
 test("Agent distribution renders the actual Yuri agent with its brand and icon", () => {
-  const html = source("index.html");
-  const branding = html.slice(html.indexOf("const AGENT_ICON_NAMES"), html.indexOf("/** 将消息内容"));
-  const helpers = runInNewContext(branding + "\n({ formatAgentLabel, resolveAgentIconUrl })", {
-    normalizeModelKey: (value: string) => String(value || "").toLowerCase(),
-  });
-  expect(helpers.formatAgentLabel("yuri")).toBe("Yuri");
-  expect(helpers.resolveAgentIconUrl("yuri")).toBe("./client-icons/yuri.svg");
+  expect(formatAgentLabel("yuri")).toBe("Yuri");
+  expect(resolveAgentIconUrl("yuri")).toBe("./client-icons/yuri.svg");
   const compiled = compiler.transformSync(source("modules/summary.eficy.js")
     .replace(/^import .*$/gm, "").replace(/^export /gm, ""));
   const createPanels = runInNewContext(compiled + "\ncreateSummaryPanels", {
@@ -101,7 +100,7 @@ test("Agent distribution renders the actual Yuri agent with its brand and icon",
   });
   const panels = createPanels({
     topAgents: { value: [{ agent: "yuri", total_tokens: 100, total_cost_cny: 7 }] }, topAgentMax: { value: 7 },
-    ...helpers, formatTokens: String, formatCost: String, formatPct: String,
+    formatAgentLabel, resolveAgentIconUrl, formatTokens: String, formatCost: String, formatPct: String,
   });
   const tree = panels.AgentBreakdownPanel();
   expect(text(tree)).toContain("Yuri");

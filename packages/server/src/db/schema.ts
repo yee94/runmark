@@ -403,6 +403,55 @@ CREATE TABLE IF NOT EXISTS matter_sessions (
   FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
 );
 
+CREATE TABLE IF NOT EXISTS matter_workflow (
+  matter_id TEXT PRIMARY KEY REFERENCES matter_archives(id) ON DELETE CASCADE,
+  project_id TEXT NOT NULL,
+  stage TEXT NOT NULL DEFAULT 'todo' CHECK(stage IN ('todo', 'doing', 'review', 'blocked', 'done')),
+  revision INTEGER NOT NULL DEFAULT 0,
+  locked INTEGER NOT NULL DEFAULT 0,
+  public_title TEXT,
+  changed_at TEXT NOT NULL,
+  evidence_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_matter_workflow_project ON matter_workflow(project_id, changed_at);
+
+CREATE TABLE IF NOT EXISTS matter_workflow_events (
+  id INTEGER PRIMARY KEY,
+  matter_id TEXT NOT NULL REFERENCES matter_archives(id) ON DELETE CASCADE,
+  revision INTEGER NOT NULL,
+  actor TEXT NOT NULL,
+  reason TEXT NOT NULL,
+  before_json TEXT,
+  after_json TEXT NOT NULL,
+  session_id TEXT,
+  message_id TEXT,
+  quote TEXT,
+  changed_at TEXT NOT NULL,
+  UNIQUE(matter_id, revision)
+);
+
+CREATE TABLE IF NOT EXISTS matter_workflow_scans (
+  session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+  last_sequence INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS project_boards (
+  project_id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  repo TEXT,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS project_board_shares (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_project_board_shares_project ON project_board_shares(project_id, expires_at);
+
 CREATE INDEX IF NOT EXISTS idx_matter_sessions_session_id ON matter_sessions(session_id);
 
 CREATE TABLE IF NOT EXISTS session_shares (

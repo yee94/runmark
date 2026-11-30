@@ -35,6 +35,7 @@ export function initializeDatabase(db: Database): void {
   ensureTableColumns(db, "memories", [["forgotten_sequence", "INTEGER"], ["scope", "TEXT NOT NULL DEFAULT 'project'"], ["agent_key", "TEXT NOT NULL DEFAULT ''"], ["context_json", "TEXT NOT NULL DEFAULT '{}'"]]);
   ensureTableColumns(db, "messages", [["agent_key", "TEXT"]]);
   ensureTableColumns(db, "memory_sources", [["assessment_json", "TEXT"]]);
+  ensureTableColumns(db, "project_boards", [["enabled", "INTEGER NOT NULL DEFAULT 1"], ["updated_at", "TEXT NOT NULL DEFAULT ''"]]);
   db.exec(SCHEMA_SQL);
   initializePayloadStorage(db);
   new MemoryService(db).migrateWorkspaceMemories();
