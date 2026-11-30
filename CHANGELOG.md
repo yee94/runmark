@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.2.60 (Server) - 2026-11-30
+
+- Use a white GPT model icon on a transparent background in the Dashboard.
+
 ## 0.2.59 (Server) - 2026-11-30
 
 - Give the GPT model icon a white background for legibility in the dark Dashboard.
