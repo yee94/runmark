@@ -12,25 +12,23 @@
 </p>
 
 <p align="center">
-  <strong>Runmark</strong> — 把你在 A 电脑与 CodeX、B 电脑与 Claude Code 等所有 AI 编码对话集中上报到一处，统一分析与搜索。
+  Runmark 是自托管的 AI 编码会话遥测服务。集中采集各机器上的 Cursor、OpenCode、Codex、Claude Code、Antigravity 等会话，统一统计 Token 与费用，提供调用链追溯、交付事项流转与跨机器长期记忆。
 </p>
 
 <p align="center">
   <a href="README.md">English</a> · <a href="LICENSE">MIT License</a>
 </p>
 
-### ✨ 特性
+### 功能概览
 
-- 📡 **统一采集与审查** — 在一处查看 Cursor、OpenCode、Codex、Claude Code、CodeBuddy、WorkBuddy、Grok Build 和 Antigravity 上报的会话、用量与费用。
-- 📝 **AI 智能 Summary** — 自动总结你与 AI 的对话事项，快速了解做了什么，帮助做好日常记录与交接。
-- 🔗 **Open API 与 SDK** — 提供标准接口与接入能力，可把整套服务对接到你的任意 Agent 或自动化流程中。
-- 📊 **用量与费用洞察** — 按今天 / 本周 / 本月等时间窗口，聚合 token、费用、模型与客户端分布，一眼看清花在哪。
-- 📋 **事项归档** — 跨会话沉淀工作成果与可交接事项，优先回顾「做了什么」，不必逐条翻 Session。
-- 🧠 **分层记忆** — 按全局、项目保存偏好与决策，跨机器共享，也支持命名 Agent 专属记忆；短索引发现、按需读取详情，见[记忆说明](docs/memory.md)。
-- 🔍 **会话调用链追溯** — 密集 trace 视图，回溯某次对话的消息、推理 turn 与工具调用细节。
-- 💰 **Cursor 账单同步** — 对接 Cursor Usage API，与本地遥测数据对账，补齐官方账单视角。
-- 🤖 **可配置智能体** — 自定义触发器（新对话 throttle、定时 CRON），自动执行 Summary、归档等后台任务。
-- 🚀 **一键部署** — `setup.sh` 完成服务安装、鉴权与客户端配置，Dashboard 内置帮助中心引导接入。
+- **全客户端采集**：汇总 Cursor、OpenCode、Codex、Claude Code、CodeBuddy、WorkBuddy、Grok Build、Antigravity，以及 magpie 等 OTLP 工具上报的会话。
+- **Token 与费用分析**：细分输入、输出、缓存读写和推理 Token，跨服务商合并同名模型统计，支持 USD 与 CNY，可按今天、24 小时、7 天、当月或全量查看。
+- **调用链追溯**：密集 Trace 视图，完整回溯单次会话的消息上下文、LLM 推理轮次（Turn）与工具调用输入输出。
+- **事项与总结归档**：自动提炼每次会话的工作成果，按事项看板跟踪交付，不必在原始长对话中翻找进度。
+- **项目实况看板**：按 Git 仓库聚合用量、费用、42 天活跃度热力图与事项流转，支持 24 小时只读分享与匿名预览。
+- **分层长期记忆**：全局与项目决策跨机器共享，支持 Agent 专属隔离，短索引检索、按需读取详情（见 [docs/memory.md](docs/memory.md)）。
+- **Cursor 账单核对**：接入 Cursor Usage API，对比本地遥测与官方账单用量。
+- **开放 API 与后台任务**：提供 Ingest、Traces 和查询接口，支持定时或事件驱动的自动总结与事项维护。
 
 <table align="center" width="100%">
   <tr>
@@ -48,7 +46,7 @@
     </td>
     <td width="25%" align="center" valign="top">
       <img src="docs/images/preview-matter.jpg" alt="Runmark 事项归档" width="100%" />
-      <br /><sub>跨会话事项归档</sub>
+      <br /><sub>事项归档</sub>
     </td>
   </tr>
 </table>
@@ -68,45 +66,43 @@
 
 ## 快速开始
 
-分两步：**先部署服务端**，再选择安装客户端插件，或配置 magpie 等 OTLP 工具上报。分产品说明与排障见 Dashboard 帮助中心：`http://<服务地址>:3456/#/help`。
+先部署服务端，再在各开发机安装客户端插件或配置 OTLP 工具。各客户端详细配置与排障见 Dashboard 帮助中心：`http://<服务地址>:3456/#/help`。
 
-| 接入方式 | 使用入口 |
-|----------|----------|
+| 客户端类别 | 接入入口 |
+|------------|----------|
 | Cursor / OpenCode / Codex / Claude Code / CodeBuddy / WorkBuddy / Grok Build | [本机安装客户端](#2-本机安装客户端) |
 | Antigravity IDE / 桌面 App / `agy` CLI | [从源码安装](#antigravity) |
-| magpie / OTLP 工具 | [配置 magpie 等工具](#3-配置-magpie-等-otlp-工具)，无需安装 Runmark 插件 |
+| magpie 及其他 OTLP 工具 | [配置 magpie 等 OTLP 工具](#3-配置-magpie-等-otlp-工具)（无需安装插件） |
 
 ### 1. 部署服务端
 
-#### 推荐：让 AI 帮你部署
+#### 方式一：交由 AI 代理部署（推荐）
 
-把下面提示词发给 Cursor / OpenCode / Codex 等 Agent，并把 SSH 命令或本机路径替换进去：
+将以下提示词发给本地 Agent（Cursor、OpenCode、Codex 等），替换目标环境连接信息：
 
 ```text
-请帮我部署 Runmark。
+请帮我部署 Runmark 服务端。
 
 目标环境：
-- 本机 / 远程服务器（若远程，请给出 SSH 连接命令）
+- 本机 / 远程服务器（若为远程，给出 SSH 命令）
 
-请严格参考仓库内 skills/agent-tracker-setup/SKILL.md 完成：
-1. 若远程则先 SSH 连上目标机
-2. 按 Skill「服务端部署」章节执行 ./setup.sh --server
-3. 用 curl 验证 /health
-4. 把 Dashboard 地址、API Key、帮助中心地址回给我
+严格遵循仓库内 skills/agent-tracker-setup/SKILL.md：
+1. 远程机器先 SSH 连上
+2. 执行 ./setup.sh --server
+3. 用 curl 检查 /health 接口
+4. 返回 Dashboard 地址、API Key 和帮助中心链接
 
-不要在本机配置客户端插件；部署完成后告诉我去 Dashboard 帮助中心或按 README「本机安装客户端」继续接入。
+注意：仅部署服务端，不要在当前机器装客户端插件。
 ```
 
-Skill 路径：[skills/agent-tracker-setup/SKILL.md](skills/agent-tracker-setup/SKILL.md)
-
-也可用 Docker 部署。镜像构建、数据卷、环境变量和升级流程见 [Docker 部署指南](docs/docker.md)。
+Skill：[skills/agent-tracker-setup/SKILL.md](skills/agent-tracker-setup/SKILL.md)。Docker 部署参数、挂载与升级说明见 [Docker 部署指南](docs/docker.md)。
 
 <details>
-<summary><strong>人工部署服务端（展开）</strong></summary>
+<summary><strong>方式二：手动部署与本地运行（展开）</strong></summary>
 
-#### 部署服务
+#### 服务端部署
 
-在目标机上执行：
+在目标服务器执行：
 
 ```bash
 git clone https://github.com/yee94/runmark.git /opt/agent-tracker
@@ -114,63 +110,60 @@ cd /opt/agent-tracker
 ./setup.sh --server
 ```
 
-`--server` 会完成：前置检查 → 安装依赖 → 初始化 SQLite → 生成 `.env` → 注册 systemd → 启动服务。
-
-终端会打印 **Dashboard 地址** 和 **API Key**（同时是登录密码）。验证：
+脚本自动检查环境、安装依赖、初始化 SQLite、生成 `.env`、注册 systemd 服务并启动。终端输出 Dashboard 地址和 API Key。验证服务：
 
 ```bash
-curl http://<服务器地址>:3456/health
+curl http://<服务地址>:3456/health
 ```
 
-返回 `{"status":"ok",...}` 即表示可用。
+返回 `{"status":"ok",...}` 即表示成功。
 
 #### 本地开发
 
 ```bash
 git clone https://github.com/yee94/runmark.git
 cd runmark
-./setup.sh
-```
-
-或手动：
-
-```bash
 bun install
-cd packages/server
-bun dev
+cd packages/server && bun dev
 ```
 
-Dashboard：`http://localhost:3456/`。脚本幂等，重复执行不会覆盖已有配置。
+本地访问：`http://localhost:3456/`。重复执行 `./setup.sh` 不会覆盖已有配置。
 
 </details>
 
+#### 服务端更新与数据库迁移
+
+拉取新代码或更新安装包后，重启服务即可自动完成迁移。启动时会通过 `CREATE INDEX IF NOT EXISTS` 自动补齐缺失字段和会话列表、调用链所需的复合索引，不修改已有历史记录、费用和 Token。数据量较大时初次建索引需稍等片刻，待健康检查恢复即可。
+
+月度归档与超大 Payload 存储需使用新版 updater 脚本自动迁移。备份时须同时包含主库和月度分库文件；降级回滚到旧版 Server 前，须先将 Payload 全部 inline 回主库。详见 [月度存储与回滚指南](docs/monthly-sqlite-storage.md)。
+
 ### 2. 本机安装客户端
 
-服务端就绪后，在本机安装 Cursor / OpenCode / Codex / Claude Code / CodeBuddy / WorkBuddy / Grok Build 等插件。统一入口是品牌包 `@runmarks/runmark`。
+服务端运行后，在开发机安装插件。统一入口为 `@runmarks/runmark`。
 
-#### 方式 A：让 AI 读 Skill 安装（推荐）
+#### 方式一：交由 AI 代理安装（推荐）
 
-把下面提示词发给本机 Agent（Cursor / OpenCode / Codex 等），并填入你的 Dashboard 地址与 API Key：
+将以下提示词发给开发机上的 Agent：
 
 ```text
 请帮我在本机安装 Runmark 客户端插件。
 
-服务端：
-- Dashboard / endpoint：http://<服务地址>:3456
+服务端配置：
+- Dashboard / 上报地址：http://<服务地址>:3456
 - API Key：<服务端 API Key>
 
-请严格参考仓库内 skills/agent-tracker-clients/SKILL.md：
-1. 先列出可选 Client（Cursor / OpenCode / Codex / Claude Code / CodeBuddy / WorkBuddy / Grok Build）让我勾选，不要默认 all
-2. 写入或核对 ~/.config/runmark/env（RUNMARK_ENDPOINT + RUNMARK_API_KEY）
-3. 用统一入口安装：npx @runmarks/runmark --clients <我选的列表>
-4. 装完告诉我需要重启哪些客户端，并给出 Dashboard 验证方式
+严格遵循 skills/agent-tracker-clients/SKILL.md：
+1. 列出当前机器适用的客户端供我选择，不要默认装全部
+2. 写入或核对 ~/.config/runmark/env（配置 RUNMARK_ENDPOINT 和 RUNMARK_API_KEY）
+3. 执行安装：npx @runmarks/runmark --clients <选定客户端>
+4. 告知需重启的应用和 Dashboard 验证方式
 ```
 
-Skill 路径：[skills/agent-tracker-clients/SKILL.md](skills/agent-tracker-clients/SKILL.md)
+Skill：[skills/agent-tracker-clients/SKILL.md](skills/agent-tracker-clients/SKILL.md)。
 
-#### 方式 B：手动安装
+#### 方式二：手动配置与安装
 
-1. 写入统一配置（新装必做；已有文件则核对，勿盲目覆盖）：
+1. 写入配置文件（若已存在，核对即可，勿覆盖）：
 
 ```bash
 mkdir -p ~/.config/runmark
@@ -180,40 +173,39 @@ export RUNMARK_API_KEY="<服务端 API Key>"
 EOF
 ```
 
-2. 用品牌包安装：
+2. 运行统一安装器：
 
 ```bash
-# 交互安装（推荐）：自动探测；已装用户再次运行会预选已装项并更新
+# 交互式安装：自动探测本机工具；已装环境再次运行会自动勾选已装项并更新
 npx @runmarks/runmark
 
-# 只更新已装 Runmark 的客户端（无交互）
+# 仅更新已装客户端（非交互）
 npx @runmarks/runmark --clients installed
-# 或：npx @runmarks/runmark --yes
 
-# 一键装齐 / 按需
+# 自动更新；若本机未装任何客户端，则直接安装探测到的宿主工具
+npx @runmarks/runmark --yes
+
+# 安装全部或指定客户端
 npx @runmarks/runmark --clients all
 npx @runmarks/runmark --clients cursor,codex,workbuddy
 
-# 卸载示例
+# 卸载指定插件
 npx @runmarks/runmark --clients codebuddy --uninstall
 ```
 
-若本机 `npx @runmarks/runmark` 报 `command not found`，改用：
+若 `npx @runmarks/runmark` 提示找不到命令，可指定包名或用 bunx：
 
 ```bash
 npx -p @runmarks/runmark runmark
-# 或：bunx @runmarks/runmark
+bunx @runmarks/runmark
 ```
 
-3. **重启**已安装的客户端（Claude / CodeBuddy / WorkBuddy 可用 `/reload-plugins`；Grok Build 新开会话即可）。Codex / Claude 系若提示未信任，在 App 内审查并信任 Runmark plugin hooks。
-
-4. 打开 Dashboard 会话页，确认对应 `agent=cursor|opencode|codex|claude|codebuddy|workbuddy|grok`。
-
-可选客户端：`cursor` · `opencode` · `codex` · `claude` · `codebuddy` · `workbuddy` · `grok` · `all` · `installed` · `detected`。无参数时默认探测并交互勾选（有已装则预选已装并更新）。
+3. 重启客户端：Claude Code、CodeBuddy、WorkBuddy 在对话中输入 `/reload-plugins` 刷新；Grok Build 新开会话；Codex 与 Claude 系列若弹出信任提示，在应用内选择信任。
+4. 打开 Dashboard 会话页，筛选 `agent=cursor|opencode|codex|claude|codebuddy|workbuddy|grok` 核实上报。
 
 #### Antigravity
 
-需要 macOS 或 Linux、Node.js 18+ 和 Runmark Server 0.2.55 或更新版本。按上文完成 `~/.config/runmark/env` 配置。npm 包发布前，在仓库根目录执行：
+支持 macOS 和 Linux，Node.js 18+，需 Runmark Server 0.2.55 及以上（含本版本）。配置好 `~/.config/runmark/env` 后，在 npm 正式发版前从源码构建安装：
 
 ```bash
 bun install --frozen-lockfile
@@ -221,35 +213,40 @@ bun --filter @runmarks/antigravity-plugin build
 node packages/plugin-antigravity/bin/install.mjs
 ```
 
-重启 Antigravity 并新开会话，在 Dashboard 会话页筛选 `agent=antigravity`。`agy` 可用 `/hooks` 查看已加载的 Hook。能够识别本地日志时会补齐助手回复和逐次 Token，工具参数与输出默认关闭。隔离 ACP 配置、采集开关和卸载方法见 [Antigravity 插件说明](packages/plugin-antigravity/README.md)。
+重启 Antigravity 并新开会话，在 Dashboard 会话列表筛选 `agent=antigravity` 查看。`agy` 可运行 `/hooks` 查看加载状态。在 IDE 与桌面 App 端，仅当识别到本地 transcript 日志时才会补齐助手回复与每轮 Token；工具参数与输出默认关闭。ACP 隔离与配置见 [Antigravity 插件文档](packages/plugin-antigravity/README.md)。
 
 ### 3. 配置 magpie 等 OTLP 工具
 
-打开 Dashboard **帮助中心 → OTLP 接入（magpie 等）**：`http://<服务地址>:3456/#/help/otlp`。页面会自动填入当前服务地址和 API Key，可直接复制。
+访问 Dashboard 内置指引：`http://<服务地址>:3456/#/help/otlp`，该页面已填入当前服务地址与 API Key。
 
-magpie 中打开 **Settings → Observability**，按下表配置：
+在 magpie 打开 **Settings → Observability** 填写：
 
-| 项目 | 填写内容 |
-|------|----------|
+| 配置项 | 填写值 |
+|--------|--------|
 | Collector | OTLP |
-| OTLP endpoint | Runmark 服务根地址，例如 `http://<服务地址>:3456` |
+| OTLP endpoint | Runmark 根地址，如 `http://<服务地址>:3456` |
 | OTLP headers | `X-API-Key=<你的 API Key>` |
-| OTLP export | On |
-| Trace agent conversations | 建议 On |
-| Request and response content | 需要查看提示词和回复时开启正文 |
-| Export metrics | Off（当前不展示指标数据） |
+| OTLP export | 开启 |
+| Trace agent conversations | 建议开启 |
+| Request and response content | 需记录提示词和回复正文时开启 |
+| Export metrics | 关闭（暂不展示指标） |
 
-其他工具若要求填写完整 Traces 地址，使用 `http://<服务地址>:3456/v1/traces`，选择 **OTLP/HTTP JSON** 编码，并配置 `X-API-Key` 请求头。当前不支持直接使用 Langfuse SDK 默认的 protobuf / Basic 配置。
+其他 OTLP 工具若需完整 Trace 路径，填 `http://<服务地址>:3456/v1/traces`，编码选 **OTLP/HTTP JSON**，并附带 `X-API-Key` 请求头（不支持 protobuf 与 Basic 鉴权）。
 
-配置后新产生一次调用，再到 Dashboard 会话页查看，并按工具上报的 Agent 名称筛选。可显示的内容取决于工具实际上报的数据。详细操作见[用户接入说明](packages/server/public/help/otlp.md)，协议说明见 [OTLP 文档](docs/otlp.md)。
+发起一次新调用后，在 Dashboard 会话列表按 Agent 名称筛选查看。详细说明见 [OTLP 用户手册](packages/server/public/help/otlp.md) 与 [OTLP 技术文档](docs/otlp.md)。
 
 ## 项目实况看板
 
-在 Runmark Server 0.2.58 或更新版本中，登录 Dashboard，打开「项目实况」，为已有会话上报的 Git 仓库生成看板。预览显示项目 Token 用量、美元和人民币费用、42 天开发节律、跨渠道模型统计，以及进行中、待验收、阻塞、已完成四列事项。
+![项目实况看板演示，动图中的用量和事项均为示例](docs/images/preview-project-board.gif)
 
-启用 Agent 自动运行并为「事项状态维护」配置模型后，看板可根据新对话自动建卡和更新状态。服务端每 5 分钟检查一次超时事项。进行中 90 分钟无新证据会转为待验收，待验收 30 分钟后会转为已完成。锁定卡片可改由人工控制状态。
+Runmark Server 0.2.58 及以上版本支持。登录 Dashboard 进入「项目实况」，可为已有上报的 Git 仓库创建看板，聚合 Token 用量、费用、42 天开发节律热力图、跨服务商模型统计与四列事项。
 
-点击「分享」可生成有效期 24 小时的只读链接。单条链接可通过[看板 API](skills/runmark/references/api-map.md)撤销。已启用的看板支持匿名预览，会展示项目名、用量和事项标题。公开的看板列表包含仓库标识。设置公开标题后，两种只读视图均使用该标题。停用看板会关闭两种视图并暂停自动跟进。
+启用 Agent 自动运行并为「事项状态维护」配置模型后，已启用的看板可根据新对话建卡或更新状态。服务端每 5 分钟检查一次。进行中 90 分钟无新活动转为待验收，待验收 30 分钟无新活动转为已完成。锁定后由人工调整状态。
+
+- 支持生成 24 小时只读分享链接，可通过 [看板 API](skills/runmark/references/api-map.md) 撤销。
+- 开启看板支持匿名预览，展示项目名、累计用量与事项标题；公开列表含仓库标识。
+- 可配置事项公开标题，在所有只读与匿名视图中替代原始标题。
+- 停用看板立刻关闭只读分享与匿名预览，并暂停自动跟进。
 
 ## 开发
 
@@ -258,18 +255,18 @@ bun install
 bun test
 ```
 
-常用入口：
+核心包：
 
-- `packages/runmark`：品牌统一安装入口 `@runmarks/runmark`
-- `packages/server`：Bun + Hono + SQLite 服务端和 Dashboard
+- `packages/runmark`：统一安装入口 `@runmarks/runmark`
+- `packages/server`：Bun + Hono + SQLite 服务端与 Dashboard
 - `packages/plugin-opencode`：OpenCode 插件
-- `packages/plugin-codex`：Codex Hook 插件
-- `packages/plugin-claude-compat`：Claude Code / CodeBuddy / WorkBuddy 的 Plugin Marketplace 安装包（按 `--runtime` 分产品；`npx` 幂等升级）
-- `packages/plugin-grok`：Grok Build 用户级 Hooks 插件（`~/.grok/hooks`，Stop 读本地 session）
-- `packages/plugin-antigravity`：Antigravity IDE、桌面 App 和 CLI 的共享 Hook 插件
-- `packages/hook-cursor`：Cursor Hook
-- `shared`：共享类型、定价和工具函数
-- `skills/agent-tracker-setup` / `skills/agent-tracker-clients`：服务端部署 / 本机客户端安装 Skill
+- `packages/plugin-codex`：Codex 命令行 Hook 插件
+- `packages/plugin-claude-compat`：Claude Code / CodeBuddy / WorkBuddy 插件（`--runtime` 区分平台）
+- `packages/plugin-grok`：Grok Build 用户级 Hooks 插件（`~/.grok/hooks`，Stop 阶段解析会话）
+- `packages/plugin-antigravity`：Antigravity IDE / 桌面端 / CLI 的 Hook 插件
+- `packages/hook-cursor`：Cursor Hook 插件
+- `packages/shared`：跨包共享类型、计价逻辑与工具函数
+- `skills/agent-tracker-setup` 与 `skills/agent-tracker-clients`：服务端部署与客户端安装 Skill
 
 ## License
 
