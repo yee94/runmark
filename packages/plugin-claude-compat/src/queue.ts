@@ -106,7 +106,7 @@ export function sanitizeJobInput(
   input: ClaudeHookInput,
   maxBytes: number = MAX_JOB_JSON_BYTES,
 ): ClaudeHookInput {
-  const clone = { ...(input as Record<string, unknown>) };
+  const clone: Record<string, unknown> = { ...input };
   const perField = Math.max(1024, Math.floor(maxBytes / 4));
 
   for (const key of LARGE_INPUT_KEYS) {
@@ -127,7 +127,7 @@ export function sanitizeJobInput(
 
   let json = JSON.stringify(clone);
   if (Buffer.byteLength(json, "utf-8") <= maxBytes) {
-    return clone as ClaudeHookInput;
+    return clone as unknown as ClaudeHookInput;
   }
 
   // 仍超限：只保留上报必需的小字段
@@ -145,7 +145,7 @@ export function sanitizeJobInput(
     minimal.transcript_path = undefined;
     minimal.cwd = undefined;
   }
-  return minimal as ClaudeHookInput;
+  return minimal as unknown as ClaudeHookInput;
 }
 
 /** 追加一条 hook 事件到 pending/（原子 write 单文件） */

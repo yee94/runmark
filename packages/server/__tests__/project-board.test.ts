@@ -71,7 +71,7 @@ describe("project boards", () => {
     board.syncLegacyMatters();
     const data = await (await admin(`${api}/${project}`)).json();
     // 只有当前进行中的事项可见；过期的历史项归为已完成且在今日时间窗口下被隐藏
-    expect(data.cards.map((card: any) => [card.id, card.stage])).toEqual([["active-now", "doing"]]);
+    expect(data.cards.map((card: any) => [card.title, card.stage])).toEqual([["active item", "doing"]]);
     expect(data.hidden_done_count).toBe(2);
     expect(data.cumulative.done_matters).toBe(2);
     expect(data.stats.tokens).toBe(60);
@@ -83,10 +83,10 @@ describe("project boards", () => {
     expect(data.models[0].model).toBe("model");
     const allData = await (await admin(`${api}/${project}?range=all`)).json();
     expect(allData.stats.tokens).toBe(63);
-    expect(allData.cards.map((card: any) => [card.id, card.stage])).toEqual([
-      ["active-now", "doing"],
-      ["old-done", "done"],
-      ["stale-active", "done"],
+    expect(allData.cards.map((card: any) => [card.title, card.stage])).toEqual([
+      ["active item", "doing"],
+      ["expired done item", "done"],
+      ["stale old item", "done"],
     ]);
     expect((await (await admin(`${api}/${other}`)).json()).stats.tokens).toBe(100);
     expect((await admin(`${api}/${other}`, "PATCH", { enabled: false })).status).toBe(200);
@@ -140,7 +140,10 @@ describe("project boards", () => {
     expect(direct.can_edit).toBe(false);
     expect(Object.keys(direct.cards[0]).sort()).toEqual(["changed_at", "id", "stage", "title"]);
     expect(JSON.stringify(direct)).not.toMatch(/私密阻塞原因|matter-/);
-    expect((await (await admin(root)).json()).cards[0].id).toBe(id);
+    const authenticated = await (await admin(root)).json();
+    expect(authenticated.can_edit).toBe(false);
+    expect(authenticated.cards).toEqual(direct.cards);
+    expect(authenticated.recent_events).toEqual(direct.recent_events);
     expect((await shared(`${credential.slice(0, -1)}!`)).status).toBe(404);
     expect((await admin(path, "PATCH", { revision: 1, stage: "review", public_title: "公开事项", reason: "更新" })).status).toBe(200);
     expect((await (await shared()).json()).cards[0]).toMatchObject({ id: payload.cards[0].id, title: "公开事项", stage: "review" });
@@ -173,7 +176,7 @@ describe("project boards", () => {
     const cookie = login.headers.get("Set-Cookie")!.split(";")[0];
     const authedBoard = await app.request(`${api}/${project}`, { headers: { Cookie: cookie } });
     expect(authedBoard.status).toBe(200);
-    expect((await authedBoard.json()).can_edit).toBe(true);
+    expect((await authedBoard.json()).can_edit).toBe(false);
     expect((await app.request(`${api}/${project}/shares`, { headers: { Cookie: cookie } })).status).toBe(200);
     expect((await app.request(`${api}/admin`, { headers: { Cookie: cookie } })).status).toBe(200);
   });

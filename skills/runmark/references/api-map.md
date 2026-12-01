@@ -15,6 +15,7 @@
 | 公开分享 | GET `/v1/public/session-shares/{credential}` 及 `/search`、`/trace`、`/focus`、`/messages`、`/turns`、`/tool-calls` |
 | 项目实况看板 | GET `/v1/project-boards`、`/v1/project-boards/{project}`，匿名可读；生成、启停、移除和事项管理需 Cookie 或 API Key |
 | 项目看板分享 | GET/POST `/v1/project-boards/{project}/shares`、DELETE `/v1/project-boards/{project}/shares/{share}`；读取用 GET `/v1/public/project-board`，将链接中的签名凭据作为 Bearer 传入 |
+| 项目看板公网发布 | GET/PUT/PATCH `/v1/public-stats/boards/{project}` 查询、保存和启停。环境变量模式用 GET `/v1/public-stats/preview`、`/v1/public-stats/status` 查看待发数据和同步状态。以上接口均需管理鉴权 |
 | 事项筛选/详情 | GET `/v1/matters`（q/tab/limit/offset）、`/v1/matters/{id}` |
 | AI 事项搜索 | POST `/v1/matters/agent-search` |
 | 事项生成/重新总结/归档 | POST `/v1/matters/resummarize`、`/v1/matters/{id}/resummarize`、`/v1/matters/{id}/archive` |

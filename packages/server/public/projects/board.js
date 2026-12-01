@@ -27,22 +27,7 @@ const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
 
 const fragment = new URLSearchParams(location.hash.slice(1));
 const share = fragment.get("share");
-const readOnly = share !== null;
 const api = "/v1/project-boards";
-const editor = $("editor");
-const editForm = $("edit-form");
-const unlockDialog = $("unlock-dialog");
-const loginForm = $("login");
-let pendingActionAfterUnlock = null;
-
-// 只读分享态：进入页面即彻底隐藏所有写操作入口，避免任何写入可能
-if (readOnly) {
-  document.body.classList.add("share-view");
-  for (const id of ["unlock-btn", "new-card", "share-board", "manage-boards-btn"]) {
-    const node = $(id);
-    if (node) node.hidden = true;
-  }
-}
 
 const lanes = new Map();
 const nodes = new Map();
@@ -53,12 +38,12 @@ let projects = [];
 let project;
 let range = "today";
 let active = false;
-let canEdit = false;
 let running = false;
 let refreshAgain = false;
 let lastSnapshot = null;
-let editing = null;
-let dragId = null;
+let publicBoard = false;
+let demoBoard = false;
+let fullMetrics = true;
 
 // 实时滚数与停留速率估算状态
 let visitStartedAt = performance.now();
@@ -161,32 +146,27 @@ function formatMoney(v, forceDecimals) {
 
 /** 将 Token 与费用折算为可读体感说明 */
 function buildEquivalentsText(tokens, cny, turns) {
-  const clauses = [`按官方 API 价折算，共 ${integer.format(turns)} 次模型推理`];
+  const clauses = [`${integer.format(turns)} 次推理`];
   const santi = tokens / 1_200_000;
   if (santi >= 0.5) {
-    clauses.push(`约合 ${santi >= 100 ? integer.format(Math.round(santi)) : santi.toFixed(1)} 套《三体》字量`);
+    clauses.push(`约 ${santi >= 100 ? integer.format(Math.round(santi)) : santi.toFixed(1)} 套《三体》`);
   } else if (tokens > 0) {
     const pages = Math.max(1, Math.round(tokens / 700));
-    clauses.push(`约合 ${integer.format(pages)} 页技术文档`);
+    clauses.push(`约 ${integer.format(pages)} 页文档`);
   }
   if (cny >= 3000) {
-    clauses.push(`费用约折合 ${(cny / 1500).toFixed(1)} 个人天`);
+    clauses.push(`约 ${(cny / 1500).toFixed(1)} 人天`);
   } else if (cny >= 25) {
-    clauses.push(`约 ${integer.format(Math.round(cny / 25))} 杯手冲咖啡`);
+    clauses.push(`约 ${integer.format(Math.round(cny / 25))} 杯咖啡`);
   }
-  return clauses.join("，");
+  return clauses.join(" · ");
 }
 
-async function request(path, options = {}) {
-  if (readOnly && options.method && options.method !== "GET") throw new Error("分享看板为只读");
+async function request(path) {
   const response = await fetch(path, {
-    ...options,
     cache: "no-store",
-    credentials: share ? "omit" : "same-origin",
-    headers: {
-      ...(options.body ? { "Content-Type": "application/json" } : {}),
-      ...(share ? { Authorization: `Bearer ${share}` } : {}),
-    },
+    credentials: "omit",
+    headers: share ? { Authorization: `Bearer ${share}` } : undefined,
   });
   const body = await response.json();
   if (!response.ok) throw Object.assign(new Error(body.error || "暂时无法获取数据"), { status: response.status });
@@ -194,8 +174,6 @@ async function request(path, options = {}) {
 }
 
 const projectPath = () => `${api}/${encodeURIComponent(project)}`;
-const cardPath = (id) => `${projectPath()}/matters/${encodeURIComponent(id)}`;
-const getCard = (id) => lastSnapshot?.cards.find((card) => card.id === id);
 
 // ── 构建 5 条状态泳道 ──
 for (const { key: stage, label } of STAGES) {
@@ -217,25 +195,6 @@ for (const { key: stage, label } of STAGES) {
   lane.append(heading, empty, list, more);
   lanes.set(stage, { lane, list, count, empty, more });
   $("board").append(lane);
-
-  if (share !== null) continue;
-  lane.addEventListener("dragover", (event) => {
-    if (!canEdit || !dragId) return;
-    event.preventDefault();
-    lane.classList.add("target");
-  });
-  lane.addEventListener("dragleave", (event) => {
-    if (!lane.contains(event.relatedTarget)) lane.classList.remove("target");
-  });
-  lane.addEventListener("drop", (event) => {
-    event.preventDefault();
-    lane.classList.remove("target");
-    if (!canEdit) return;
-    const card = getCard(dragId);
-    if (!card || card.stage === stage) return;
-    if (stage === "blocked") void openEditor(card, stage);
-    else void moveCard(card, stage);
-  });
 }
 
 function bumpLane(stage) {
@@ -264,9 +223,9 @@ function pushWireLine(ev) {
   const titleEl = element("span", ev.title, "flow-wire-title");
   titleEl.title = ev.title;
   line.append(
-    element("span", clock.format(new Date(ev.changed_at)), "flow-wire-time"),
+    element("span", publicBoard && !demoBoard ? shortClock.format(new Date(ev.changed_at)) : clock.format(new Date(ev.changed_at)), "flow-wire-time"),
     titleEl,
-    element("span", `${ev.auto ? "智能体" : "人工"}：${fromLabel} → ${toLabel}`, "flow-wire-action"),
+    element("span", `${publicBoard && !demoBoard ? "" : ev.auto ? "智能体：" : "人工："}${fromLabel} → ${toLabel}`, "flow-wire-action"),
   );
   wire.prepend(line);
   [...wire.children].slice(3).forEach((child) => child.remove());
@@ -316,28 +275,10 @@ function renderCards(cards, allowHighlight = true, moveDuration = 580) {
     visible.forEach((card, index) => {
       let node = nodes.get(card.id);
       if (!node) {
-        node = element(readOnly ? "article" : "button", null, "card");
+        node = element("article", null, "card");
         node.append(element("strong"), element("small"));
-        if (!readOnly) {
-          node.type = "button";
-          node.addEventListener("click", () => {
-            if (canEdit) void openEditor(getCard(card.id));
-            else openUnlock();
-          });
-          node.addEventListener("dragstart", (event) => {
-            if (!canEdit) { event.preventDefault(); return; }
-            dragId = card.id;
-            event.dataTransfer.setData("text/plain", card.id);
-            event.dataTransfer.effectAllowed = "move";
-          });
-          node.addEventListener("dragend", () => {
-            dragId = null;
-            document.querySelectorAll(".column.target").forEach((target) => target.classList.remove("target"));
-          });
-        }
         nodes.set(card.id, node);
       }
-      if (!readOnly) node.draggable = canEdit;
       remaining.delete(card.id);
       node.dataset.stage = stage;
       node.title = card.title;
@@ -409,8 +350,8 @@ function syncHeroCounters(snapshot) {
 
   const isLiveRange = range !== "yesterday";
   baseTokens = stats.tokens;
-  baseUsd = stats.usd;
-  baseCny = stats.cny;
+  baseUsd = stats.usd ?? 0;
+  baseCny = stats.cny ?? 0;
   snapshotAtMs = Date.parse(snapshot.updated_at) || Date.now();
   perSecTokens = isLiveRange ? (live?.per_min_tokens || 0) / 60 : 0;
   perSecUsd = isLiveRange ? (live?.per_min_usd || 0) / 60 : 0;
@@ -423,14 +364,15 @@ function syncHeroCounters(snapshot) {
   const activeCount = live?.active_sessions || 0;
   const todayCount = live?.today_sessions || 0;
   $("pulse-dot").classList.toggle("idle", activeCount === 0);
-  $("live-text").textContent = activeCount > 0
+  $("live-text").textContent = !fullMetrics ? "公开数据" : activeCount > 0
     ? `${activeCount} 个会话进行中，今日共 ${todayCount} 场`
     : todayCount > 0
       ? `当前空闲，今日共 ${todayCount} 场会话`
       : "监听新会话";
   $("live-stamp").textContent = `${shortClock.format(new Date(snapshot.updated_at))} 更新`;
 
-  $("equiv-strip").textContent = buildEquivalentsText(stats.tokens, stats.cny, stats.turns);
+  const equivalent = $("equiv-strip");
+  equivalent.textContent = equivalent.title = fullMetrics ? buildEquivalentsText(stats.tokens, stats.cny, stats.turns) : `${integer.format(stats.turns)} 次推理`;
 
   if (cumulative) {
     const cumTok = formatCompactCount(cumulative.tokens);
@@ -441,9 +383,8 @@ function syncHeroCounters(snapshot) {
       element("strong", `${cumulative.days || 1}`),
       document.createTextNode(" 天累计 "),
       element("strong", `${cumTok.num}${cumTok.unit} Token`),
-      document.createTextNode("，估算 "),
-      element("strong", `¥${cumCny.num}${cumCny.unit}`),
-      document.createTextNode(`（$${cumUsd.num}${cumUsd.unit}）`),
+      ...(fullMetrics ? [document.createTextNode("，估算 "), element("strong", `¥${cumCny.num}${cumCny.unit}`),
+        document.createTextNode(`（$${cumUsd.num}${cumUsd.unit}）`)] : []),
     );
   }
 
@@ -482,15 +423,16 @@ function paintLiveDigits() {
   const watchTok = Math.round(watchSecs * perSecTokens);
   const watchCny = watchSecs * perSecCny;
   const watchLine = $("watch-line");
-  if (perSecTokens > 0.5) {
+  if (!fullMetrics) {
+    watchLine.textContent = "用量按北京时间自然日汇总";
+  } else if (perSecTokens > 0.5) {
     watchLine.replaceChildren(
       document.createTextNode("当前速率约 "),
       element("strong", `${formatShortTokens(perSecTokens * 60)}/分`),
       document.createTextNode(`，停留 ${watchSecs} 秒估算增量 `),
       element("strong", `+${formatShortTokens(watchTok)}`),
-      document.createTextNode("（"),
-      element("span", `¥${money2.format(watchCny)}`, "watch-money"),
-      document.createTextNode("）"),
+      ...(fullMetrics ? [document.createTextNode("（"), element("span", `¥${money2.format(watchCny)}`, "watch-money"),
+        document.createTextNode("）")] : []),
     );
   } else {
     watchLine.textContent = `已持续观察 ${watchSecs} 秒，有新推理记录时自动累加`;
@@ -546,9 +488,11 @@ function renderKpiGrid(cumulative, projectIdKey) {
   const items = [
     { raw: cumulative.tokens, unit: tok.unit, fmt: (v) => formatCompactCount(v).num, label: "累计消耗 Token" },
     { raw: cumulative.turns, unit: turns.unit, fmt: (v) => formatCompactCount(v).num, label: "模型推理轮次" },
-    { raw: cumulative.sessions, unit: "", fmt: (v) => integer.format(Math.round(v)), label: "协作会话数" },
-    { raw: cumulative.tool_calls, unit: tools.unit, fmt: (v) => formatCompactCount(v).num, label: "工具调用次数" },
-    { raw: cumulative.lines_changed, unit: lines.unit, fmt: (v) => formatCompactCount(v).num, label: "代码改动行数" },
+    ...(fullMetrics ? [
+      { raw: cumulative.sessions, unit: "", fmt: (v) => integer.format(Math.round(v)), label: "协作会话数" },
+      { raw: cumulative.tool_calls, unit: tools.unit, fmt: (v) => formatCompactCount(v).num, label: "工具调用次数" },
+      { raw: cumulative.lines_changed, unit: lines.unit, fmt: (v) => formatCompactCount(v).num, label: "代码改动行数" },
+    ] : []),
     { raw: null, text: `${cumulative.done_matters}/${cumulative.total_matters}`, unit: "", label: "事项完成／总数" },
   ];
   $("kpi-grid").replaceChildren(...items.map((item) => {
@@ -633,7 +577,7 @@ function updateSelectedHeatDay(heatmap) {
     element("strong", dateLabel),
     element("span", `${formatShortTokens(day.tokens)} Token`),
     element("span", `${integer.format(day.turns)} 次推理`),
-    element("span", peakVal > 0 ? `峰值在 ${peakHour} 点（${formatShortTokens(peakVal)}）` : "当日无推理记录"),
+    ...(day.hours.length ? [element("span", peakVal > 0 ? `峰值在 ${peakHour} 点（${formatShortTokens(peakVal)}）` : "当日无推理记录")] : []),
   );
 
   const maxH = Math.max(1, ...day.hours);
@@ -694,7 +638,7 @@ function renderModels(models) {
     const stat = element("span", null, "model-stat");
     stat.append(
       element("strong", formatTokens(m.tokens)),
-      element("span", formatCost(m.cny)),
+      ...(fullMetrics ? [element("span", formatCost(m.cny))] : []),
     );
     row.append(identity, track, stat);
     return row;
@@ -705,7 +649,7 @@ function renderModels(models) {
 function sleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
 
 function eventKey(ev) {
-  return ev ? `${ev.card_id}|${ev.to_stage}|${ev.changed_at}` : "";
+  return ev ? (ev.key || `${ev.card_id}|${ev.to_stage}|${ev.changed_at}`) : "";
 }
 
 /** 回放一组按时间正序排列的流转事件，带动卡片真实跨列飞动与播报 */
@@ -830,7 +774,12 @@ async function refresh() {
     const snapshot = await request(`${share === null ? projectPath() : "/v1/public/project-board"}?range=${encodeURIComponent(range)}`);
     if (currentProject !== project || currentRange !== range) return;
     const isInitialLoad = !lastSnapshot || lastSnapshot.project?.id !== snapshot.project?.id;
-    if (share === null) syncEditControls(Boolean(snapshot.can_edit));
+    fullMetrics = !publicBoard || demoBoard || snapshot.live_board === true;
+    if (publicBoard && !demoBoard) {
+      document.querySelectorAll(".ledger-item, .heat-grid-wrap, .heat-hour-bars, .heat-hour-axis, .agent-strip").forEach((node) => { node.hidden = !fullMetrics; });
+      $("heatmap-label").nextElementSibling.textContent = fullMetrics
+        ? "近 42 天按小时记录，悬停或点击某天查看当日分布" : "近 42 天按日汇总，悬停或点击查看当天用量";
+    }
     $("dashboard").hidden = false;
     $("project-name").textContent = snapshot.project.name;
     const projectRepo = $("project-repo");
@@ -838,7 +787,7 @@ async function refresh() {
     projectRepo.textContent = nextRepo;
     projectRepo.hidden = !nextRepo;
     $("connection").classList.add("live");
-    $("connection").textContent = `${clock.format(new Date(snapshot.updated_at))} 已同步`;
+    $("connection").textContent = `${demoBoard ? "演示 · " : ""}${clock.format(new Date(snapshot.updated_at))} ${fullMetrics ? "已同步" : "已读取"}`;
     if (share !== null) {
       $("footer").textContent = `只读实时分享，有效期至 ${stamp.format(new Date(snapshot.expires_at))}（北京时间），每 5 秒同步一次`;
     }
@@ -853,7 +802,8 @@ async function refresh() {
     }
 
     const hiddenDone = Number(snapshot.hidden_done_count) || 0;
-    $("pipeline-sub").textContent = hiddenDone > 0
+    $("pipeline-sub").textContent = demoBoard ? "演示事项，自动播放模拟状态流转" : publicBoard
+      ? (hiddenDone > 0 ? `事项标题已脱敏，已隐藏 ${hiddenDone} 条区间外的完成事项` : "事项标题已脱敏") : hiddenDone > 0
       ? `依据真实会话证据自动同步状态，已隐藏 ${hiddenDone} 条当前时间窗口之外的历史已完成事项`
       : "依据真实会话证据自动同步事项状态";
 
@@ -926,39 +876,12 @@ async function refresh() {
   }
 }
 
-function projectOptions(select) {
-  select.replaceChildren(...projects.map(({ id, name, repo }) => new Option(repo || name, id)));
-}
-
-function syncEditControls(editable) {
-  canEdit = editable && !readOnly;
-  $("new-card").hidden = readOnly || !canEdit;
-  $("unlock-btn").hidden = readOnly || canEdit;
-  for (const id of ["share-board", "manage-boards-btn"]) {
-    const node = $(id);
-    if (node) node.hidden = readOnly || !canEdit;
-  }
-  for (const node of nodes.values()) {
-    if (!readOnly) node.draggable = canEdit;
-  }
-}
-
-function openUnlock(afterUnlock = null) {
-  if (readOnly) return;
-  pendingActionAfterUnlock = afterUnlock;
-  loginForm.reset();
-  loginForm.querySelector(".dialog-error").textContent = "";
-  unlockDialog.showModal();
-  loginForm.elements.password.focus();
-}
-
 function showEmptyState(title, lead) {
   project = undefined;
   active = false;
   $("dashboard").hidden = true;
   $("empty-title").textContent = title;
   $("empty-lead").textContent = lead;
-  $("empty-back-link").hidden = share !== null;
   $("empty-state").hidden = false;
   $("connection").classList.remove("live");
   $("connection").textContent = "已停止";
@@ -966,7 +889,6 @@ function showEmptyState(title, lead) {
 
 async function reloadProjectList(preferredId = null) {
   projects = await request(api);
-  projectOptions(editForm.elements.project_id);
   if (!projects.length) {
     showEmptyState("暂无运行中的项目看板", "请先在 Runmark 后台管理页生成或启用项目看板，再进入预览。");
     return;
@@ -993,8 +915,22 @@ function selectProject(id) {
   $("empty-state").hidden = true;
   active = true;
   project = id;
-  history.replaceState(null, "", `#project=${encodeURIComponent(id)}`);
   const found = projects.find((item) => item.id === id);
+  publicBoard = found?.public_board === true;
+  demoBoard = found?.demo === true;
+  if (!publicBoard) history.replaceState(null, "", `#project=${encodeURIComponent(id)}`);
+  if (publicBoard) {
+    document.title = found.brand === "yuri" ? `${found.name} — Yuri` : found.name;
+    if (found.brand === "yuri" && $("board-header")) {
+      const stamp = $("live-stamp");
+      stamp.hidden = true;
+      stamp.after($("connection"));
+      document.documentElement.classList.add("yuri-branded-board");
+      $("board-header").replaceWith($("yuri-navigation").content.cloneNode(true));
+    }
+    $("footer").textContent = demoBoard ? "演示数据 · 每 5 秒同步一次" : "基于已上报的真实推理与脱敏事项记录，每 5 秒刷新一次";
+    if (demoBoard) $("stats-grid-sub").textContent = "演示用量与事项记录";
+  }
   $("project-name").textContent = found?.name ?? "项目实况";
   const nextRepo = found?.repo && found.repo !== found.name ? found.repo : "";
   $("project-repo").textContent = nextRepo;
@@ -1012,7 +948,6 @@ function selectProject(id) {
 
 async function initialize() {
   if (share !== null) {
-    $("home").removeAttribute("href");
     active = true;
     await refresh();
     return;
@@ -1025,27 +960,6 @@ async function initialize() {
   }
 }
 
-$("unlock-btn").addEventListener("click", () => openUnlock());
-
-loginForm.addEventListener("submit", async (event) => {
-  event.preventDefault();
-  const form = event.currentTarget;
-  const errEl = form.querySelector(".dialog-error");
-  errEl.textContent = "";
-  try {
-    await request("/auth/login?scope=project-board", { method: "POST", body: JSON.stringify({ password: form.elements.password.value }) });
-    form.reset();
-    unlockDialog.close();
-    syncEditControls(true);
-    const nextAction = pendingActionAfterUnlock;
-    pendingActionAfterUnlock = null;
-    if (nextAction) nextAction();
-    else await refresh();
-  } catch (error) {
-    errEl.textContent = error.message === "Invalid password" ? "访问密码不正确" : error.message;
-  }
-});
-
 $("range").addEventListener("click", (event) => {
   const button = event.target.closest("button[data-range]");
   if (!button || range === button.dataset.range) return;
@@ -1055,101 +969,13 @@ $("range").addEventListener("click", (event) => {
   void refresh();
 });
 
-editForm.elements.stage.replaceChildren(...STAGES.map(({ key, label }) => new Option(label, key)));
-document.querySelectorAll("[data-close]").forEach((button) => {
-  button.addEventListener("click", () => button.closest("dialog").close());
-});
-
-async function openEditor(card, stage = card?.stage) {
-  if (readOnly) return;
-  editing = card;
-  editForm.reset();
-  editForm.querySelector(".dialog-error").textContent = "";
-  $("history").replaceChildren();
-  editor.querySelector("details").open = false;
-  $("editor-title").textContent = card?.title ?? "新建事项";
-  $("new-title").hidden = Boolean(card);
-  $("edit-fields").hidden = !card;
-  editForm.elements.title.required = !card;
-  editForm.elements.reason.required = Boolean(card);
-  if (card) {
-    editForm.elements.stage.value = stage;
-    editForm.elements.project_id.value = project;
-    editForm.elements.public_title.value = card.public_title || "";
-    editForm.elements.locked.checked = card.locked;
-  }
-  editor.showModal();
-  if (!card) return;
-  try {
-    const history = await request(`${cardPath(card.id)}/history`);
-    if (editing !== card) return;
-    $("history").replaceChildren(...(history.length ? history.map((entry) => {
-      const old = entry.before_json ? JSON.parse(entry.before_json) : null;
-      const next = JSON.parse(entry.after_json);
-      const transition = old?.stage !== next.stage ? `${old ? `${STAGE_LABELS[old.stage]} 到 ` : ""}${STAGE_LABELS[next.stage]}，` : "";
-      const item = element("li", `${stamp.format(new Date(entry.changed_at))} ${entry.actor.startsWith("manual") ? entry.actor.replace("manual", "人工") : "事项智能体"}：${transition}${entry.reason}`);
-      if (entry.quote) item.append(element("blockquote", entry.quote));
-      if (entry.session_id) {
-        const link = element("a", "查看来源会话");
-        link.href = `/#/sessions/${encodeURIComponent(entry.session_id)}`;
-        item.append(link);
-      }
-      return item;
-    }) : [element("li", "暂时没有状态变更记录")]));
-  } catch (error) {
-    if (editing === card) $("history").append(element("li", error.message));
-  }
-}
-
-$("new-card").addEventListener("click", () => openEditor());
-
-async function moveCard(card, stage) {
-  if (readOnly) return;
-  try {
-    await request(cardPath(card.id), {
-      method: "PATCH", body: JSON.stringify({ revision: card.revision, stage, reason: `拖动至「${STAGE_LABELS[stage]}」` }),
-    });
-    await refresh();
-  } catch (error) {
-    await refresh();
-    setNotice(error.message);
-  }
-}
-
-editForm.addEventListener("submit", async (event) => {
-  event.preventDefault();
-  if (readOnly) return;
-  const fields = editForm.elements;
-  const data = editing ? {
-    revision: editing.revision,
-    stage: fields.stage.value,
-    project_id: fields.project_id.value,
-    public_title: fields.public_title.value || null,
-    locked: fields.locked.checked,
-    reason: fields.reason.value,
-  } : { title: fields.title.value };
-  const submit = editForm.querySelector('button[type="submit"]');
-  submit.disabled = true;
-  try {
-    await request(editing ? cardPath(editing.id) : `${projectPath()}/matters`, {
-      method: editing ? "PATCH" : "POST", body: JSON.stringify(data),
-    });
-    editor.close();
-    await refresh();
-  } catch (error) {
-    editForm.querySelector(".dialog-error").textContent = error.message;
-    if (error.status === 409) await refresh();
-  } finally {
-    submit.disabled = false;
-  }
-});
-
 setInterval(paintLiveDigits, reducedMotion.matches ? 1000 : 120);
 setInterval(refresh, 5000);
 document.addEventListener("visibilitychange", refresh);
-// 同一页内切换 #project / #share 只改 hash 不会重载文档，需按访问模式重新初始化，避免把管理态带入分享态
+// 同一页内切换看板链接时重新加载对应的数据与分享凭证。
 addEventListener("hashchange", () => {
-  const nextShare = new URLSearchParams(location.hash.slice(1)).get("share");
-  if (nextShare !== share) location.reload();
+  const next = new URLSearchParams(location.hash.slice(1));
+  const nextShare = next.get("share");
+  if (nextShare !== share || (nextShare === null && next.get("project") !== project)) location.reload();
 });
 void initialize();

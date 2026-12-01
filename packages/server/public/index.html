@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="dark" />
   <title>Runmark</title>
   <link rel="stylesheet" href="https://unpkg.com/@eficy/shadcn-ui@1.1.3/dist/index.css" />
-  <link rel="stylesheet" href="./style.css?v=mobile-trend-0.2.53" />
+  <link rel="stylesheet" href="./style.css?v=publications" />
 </head>
 <body>
   <div class="ambient">
@@ -2072,7 +2072,7 @@
     let ProjectBoardsPage = null
     async function loadProjectBoardsPage() {
       if (ProjectBoardsPage) return
-      const mod = await loadModule('./modules/project-boards.eficy.js?v=project-boards-admin-20261130-4')
+      const mod = await loadModule('./modules/project-boards.eficy.js?v=publications')
       ProjectBoardsPage = mod.createProjectBoardsPage({
         apiFetch,
         activeTab,
@@ -2108,7 +2108,7 @@
     let HelpCenterPage = null
     async function loadHelpCenterPage() {
       if (HelpCenterPage) return
-      const mod = await loadModule('./modules/help-center.eficy.js?v=antigravity-20261125')
+      const mod = await loadModule('./modules/help-center.eficy.js?v=public-stats')
       HelpCenterPage = mod.createHelpCenterPage({
         apiFetch,
         selectedHelpArticleId,

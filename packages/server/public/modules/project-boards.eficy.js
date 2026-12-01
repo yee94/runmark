@@ -23,6 +23,7 @@ const {
   Check,
   Search,
   FolderGit2,
+  Globe,
 } = shadcnUi.Lucide
 
 export function createProjectBoardsPage({
@@ -48,6 +49,13 @@ export function createProjectBoardsPage({
   const creatingId = signal('')
   const deleteTarget = signal(null)
   const deleting = signal(false)
+  const publicationTarget = signal(null)
+  const publication = signal(null)
+  const publicationEndpoint = signal('')
+  const publicationToken = signal('')
+  const publicationMinutes = signal('10')
+  const publicationBusy = signal(false)
+  const publicationError = signal('')
   let loadVersion = 0
 
   async function request(path, options) {
@@ -184,6 +192,57 @@ export function createProjectBoardsPage({
     } finally {
       busyId.value = ''
     }
+  }
+
+  const publicationDirty = computed(() => {
+    const saved = publication.value
+    return !saved || publicationEndpoint.value.trim() !== saved.endpoint ||
+      Number(publicationMinutes.value) !== saved.interval_minutes || Boolean(publicationToken.value.trim())
+  })
+
+  async function loadPublication(item, open = false) {
+    if (peek(publicationBusy)) return
+    if (open) {
+      publicationTarget.value = item
+      publication.value = null
+      publicationToken.value = ''
+    }
+    await updatePublication(item, undefined, open || !peek(publication))
+  }
+
+  async function updatePublication(item, change, fillForm = false) {
+    publicationBusy.value = true
+    publicationError.value = ''
+    try {
+      const data = await request('/v1/public-stats/boards/' + encodeURIComponent(item.project_id), change && {
+        method: change.method,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(change.data),
+      })
+      if (peek(publicationTarget)?.project_id !== item.project_id) return
+      publication.value = data
+      if (fillForm) {
+        publicationEndpoint.value = data.endpoint
+        publicationMinutes.value = String(data.interval_minutes)
+        publicationToken.value = ''
+      }
+      if (change) void loadBoards()
+    } catch (e) {
+      publicationError.value = e.message || '无法读取公网发布配置'
+    } finally {
+      publicationBusy.value = false
+    }
+  }
+
+  function savePublication(event) {
+    event.preventDefault()
+    const target = peek(publicationTarget)
+    if (!target || peek(publicationBusy)) return
+    void updatePublication(target, { method: 'PUT', data: {
+      endpoint: peek(publicationEndpoint),
+      token: peek(publicationToken),
+      interval_minutes: Number(peek(publicationMinutes)),
+    } }, true)
   }
 
   const availableCandidates = computed(() => {
@@ -344,6 +403,16 @@ export function createProjectBoardsPage({
 
                       <button
                         type="button"
+                        className={'project-board-action-btn' + (item.enabled && item.publication_enabled ? ' project-board-action-btn--enable' : '')}
+                        onClick={() => void loadPublication(item, true)}
+                        title={item.publication_enabled === null ? '未配置公网发布' : item.enabled && item.publication_enabled ? '正在发布到公网' : '公网发布已停止'}
+                      >
+                        <Globe size={12} />
+                        <span>公网发布</span>
+                      </button>
+
+                      <button
+                        type="button"
                         className={'project-board-action-btn ' + (item.enabled ? 'project-board-action-btn--warn' : 'project-board-action-btn--enable')}
                         disabled={isBusy}
                         onClick={() => void toggleEnabled(item)}
@@ -369,6 +438,70 @@ export function createProjectBoardsPage({
           </div>
         </div>
       )}
+
+      <Dialog open={Boolean(publicationTarget.value)} onOpenChange={(open) => {
+        if (!open && !peek(publicationBusy)) {
+          publicationTarget.value = null
+          publicationToken.value = ''
+        }
+      }}>
+        <DialogContent className="project-board-dialog">
+          <DialogHeader className="project-board-dialog-header">
+            <DialogTitle className="project-board-dialog-title">公网发布</DialogTitle>
+            <DialogDescription className="project-board-dialog-desc">{publicationTarget.value?.repo}</DialogDescription>
+          </DialogHeader>
+          <form onSubmit={savePublication} className="project-board-publication-form">
+            <div className="project-board-dialog-body project-board-publication-body">
+              {publicationError.value ? <p className="project-board-publication-error" role="alert">{publicationError.value}</p> : null}
+              {publication.value ? (
+                <>
+                  <div className="project-board-publication-status" role="status">
+                    <div>
+                      <span className={'project-board-status ' + (publication.value.running || (publication.value.enabled && publication.value.board_enabled) ? 'project-board-status--on' : 'project-board-status--off')}>
+                        <i />
+                        {publication.value.running ? '同步中' : !publication.value.configured ? '未配置' : !publication.value.enabled ? (publication.value.last_published_at ? '已停发' : '待启用') : !publication.value.board_enabled ? '看板已停止' : publication.value.last_error ? '同步失败' : '发布已启用'}
+                      </span>
+                      <span className="project-board-publication-meta">{publication.value.last_published_at ? '最近上报 ' + formatDateTime(publication.value.last_published_at) : '尚无上报记录'}</span>
+                    </div>
+                    <Button type="button" size="sm" variant="ghost" onClick={() => void loadPublication(publicationTarget.value)} disabled={publicationBusy.value} aria-label="刷新发布状态">
+                      <RefreshCw size={14} />
+                    </Button>
+                  </div>
+                  {publication.value.last_error ? <p className="project-board-publication-error">{publication.value.last_error}</p> : null}
+                  <label className="project-board-publication-field">
+                    <span>上报地址</span>
+                    <Input type="url" placeholder="https://stats.example.com/api/ingest" value={publicationEndpoint.value} onChange={(e) => { publicationEndpoint.value = e.target.value }} required />
+                  </label>
+                  <label className="project-board-publication-field">
+                    <span>上报密钥</span>
+                    <Input type="password" autoComplete="new-password" placeholder={publication.value.has_token ? '已保存，留空保留原密钥' : 'Cloudflare Worker 的 INGEST_TOKEN'} value={publicationToken.value} onChange={(e) => { publicationToken.value = e.target.value }} />
+                  </label>
+                  <div className="project-board-publication-details">
+                    <label className="project-board-publication-field">
+                      <span>同步间隔（分钟）</span>
+                      <Input type="number" min="0.25" max="1440" step="any" value={publicationMinutes.value} onChange={(e) => { publicationMinutes.value = e.target.value }} required />
+                    </label>
+                    <a href="#/help?article=public-stats" onClick={() => { publicationTarget.value = null }}>部署说明</a>
+                  </div>
+                  <p className="project-board-publication-meta">启用后公开此仓库的实时用量、费用、模型和事项标题。停发会保留公网历史。</p>
+                </>
+              ) : publicationBusy.value ? <p className="project-board-publication-meta">正在加载发布配置…</p> : (
+                <Button type="button" variant="outline" size="sm" onClick={() => void loadPublication(publicationTarget.value)}>重新加载</Button>
+              )}
+            </div>
+            <DialogFooter className="project-board-dialog-footer">
+              {publication.value?.configured ? (
+                <Button type="button" variant={publication.value.enabled ? 'outline' : 'default'} size="sm"
+                  disabled={publicationBusy.value || (!publication.value.enabled && (publicationDirty.value || !publication.value.board_enabled || !publication.value.has_token))}
+                  onClick={() => { void updatePublication(publicationTarget.value, { method: 'PATCH', data: { enabled: !publication.value.enabled } }) }}>
+                  {publication.value.enabled ? '停止发布' : '启用发布'}
+                </Button>
+              ) : null}
+              <Button type="submit" variant={publicationDirty.value ? 'default' : 'outline'} size="sm" disabled={publicationBusy.value || !publication.value || !publicationDirty.value}>保存配置</Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
 
       {/* 新增看板弹窗 */}
       <Dialog open={createOpen.value} onOpenChange={(open) => { createOpen.value = open }}>

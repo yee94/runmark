@@ -1,4 +1,4 @@
-import { defaultServerLogPath, resolveEnvValue } from "@agent-tracker/shared";
+import { defaultServerLogPath, PUBLIC_STATS_MAX_HISTORY_DAYS, resolveEnvValue } from "@agent-tracker/shared";
 import serverPkg from "../package.json" assert { type: "json" };
 
 export function getServerVersion(): string {
@@ -37,6 +37,46 @@ export interface ServerConfig {
   updateScript: string;
   /** 本地更新状态持久化文件路径 */
   updateStatePath: string;
+  publicStats?: PublicStatsConfig;
+}
+
+export type PublicStatsScope = "external" | "non-company" | "all";
+
+export interface PublicStatsConfig {
+  endpoint?: string;
+  token?: string;
+  scope: PublicStatsScope;
+  repositories?: readonly string[];
+  boardId?: string;
+  liveBoard?: boolean;
+  historyDays: number;
+  intervalMinutes: number;
+}
+
+export const DEFAULT_PUBLIC_STATS_CONFIG: Readonly<PublicStatsConfig> = {
+  scope: "external",
+  historyDays: 90,
+  intervalMinutes: 10,
+};
+
+export function loadPublicStatsConfig(): PublicStatsConfig {
+  const env = (name: string) => resolveEnvValue({}, `RUNMARK_PUBLIC_STATS_${name}`)?.trim();
+  const defaults = DEFAULT_PUBLIC_STATS_CONFIG;
+  const scope = env("SCOPE");
+  const historyDays = Number(env("HISTORY_DAYS"));
+  const intervalMinutes = Number(env("INTERVAL_MINUTES"));
+  return {
+    endpoint: env("ENDPOINT") || undefined,
+    token: env("TOKEN") || undefined,
+    scope: scope === "non-company" || scope === "all" ? scope : defaults.scope,
+    repositories: env("REPOSITORIES")?.split(",").map((repo) => repo.trim()),
+    boardId: env("BOARD_ID") || undefined,
+    liveBoard: env("LIVE") === "true",
+    historyDays: Number.isInteger(historyDays) && historyDays >= 3 && historyDays <= PUBLIC_STATS_MAX_HISTORY_DAYS
+      ? historyDays : defaults.historyDays,
+    intervalMinutes: Number.isFinite(intervalMinutes) && intervalMinutes >= 0.25 && intervalMinutes <= 1440
+      ? intervalMinutes : defaults.intervalMinutes,
+  };
 }
 
 function parseKeyBytes(raw?: string): Uint8Array | undefined {
@@ -82,5 +122,6 @@ export function loadConfig(): ServerConfig {
       "https://github.com/yee94/runmark/releases/latest/download/server-manifest.json",
     updateScript: env("RUNMARK_UPDATE_SCRIPT") ?? "/opt/runmark-updater/update.sh",
     updateStatePath: env("RUNMARK_UPDATE_STATE_PATH") ?? "/opt/runmark-updater/update-state.json",
+    publicStats: loadPublicStatsConfig(),
   };
 }

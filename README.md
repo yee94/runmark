@@ -248,6 +248,12 @@ With background agents enabled and a model assigned to the Matter Workflow agent
 - Custom public titles replace original card titles in all read-only views.
 - Disabling a board closes both read-only and anonymous views, pausing automated tracking.
 
+### Publish a board to your own domain
+
+From Server 0.2.61, deploy the [Cloudflare Worker](packages/public-stats-worker/README.md) with a dedicated D1 database and domain. In the Dashboard, open **公网发布** (Public publishing) for the project, save the Worker endpoint and ingest token, then enable publishing.
+
+A live board publishes exact token totals, estimated costs, model names, hourly activity, and card titles. Set public titles before enabling sync if the original titles contain internal details. Stopping sync leaves the published data in D1. See the [public statistics guide](docs/public-stats.md) for the payload and cleanup steps.
+
 ## Development
 
 ```bash

@@ -176,6 +176,18 @@ CREATE INDEX IF NOT EXISTS idx_turns_session_id ON turns(session_id);
 CREATE INDEX IF NOT EXISTS idx_turns_created_at ON turns(created_at);
 CREATE INDEX IF NOT EXISTS idx_turns_session_created_at ON turns(session_id, created_at);
 
+CREATE TABLE IF NOT EXISTS public_stats_sync (
+  date TEXT PRIMARY KEY,
+  digest TEXT NOT NULL,
+  version INTEGER NOT NULL,
+  synced_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS public_stats_pending (
+  date TEXT PRIMARY KEY,
+  version INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS tool_calls (
   id TEXT PRIMARY KEY,
   session_id TEXT NOT NULL,
@@ -442,6 +454,23 @@ CREATE TABLE IF NOT EXISTS project_boards (
   enabled INTEGER NOT NULL DEFAULT 1,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS project_board_publications (
+  project_id TEXT PRIMARY KEY,
+  endpoint TEXT NOT NULL,
+  token_encrypted TEXT NOT NULL,
+  scope TEXT NOT NULL,
+  history_days INTEGER NOT NULL,
+  interval_minutes REAL NOT NULL,
+  live_board INTEGER NOT NULL,
+  enabled INTEGER NOT NULL DEFAULT 0,
+  revision INTEGER NOT NULL DEFAULT 1
+);
+
+CREATE TABLE IF NOT EXISTS project_board_publication_targets (
+  hostname TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS project_board_shares (

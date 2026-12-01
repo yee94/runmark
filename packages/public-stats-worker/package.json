@@ -1,0 +1,10 @@
+{
+  "name": "@agent-tracker/public-stats-worker",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build:assets": "bun stage-assets.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "bun test"
+  }
+}

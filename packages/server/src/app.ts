@@ -2,7 +2,7 @@ import { Hono } from "hono";
 import { initializePayloadStorage } from "./db/payloads";
 import type { Context, Next } from "hono";
 import { cors } from "hono/cors";
-import { loadConfig, getServerVersion, type ServerConfig } from "./config";
+import { loadConfig, getServerVersion, DEFAULT_PUBLIC_STATS_CONFIG, type ServerConfig } from "./config";
 import { getDatabase } from "./db";
 import { getLogger, initLogger } from "./logger";
 import { isRequestAuthenticated } from "./auth";
@@ -17,10 +17,12 @@ import { createAgentsRoute } from "./routes/agents";
 import { createMemoriesRoute } from "./routes/memories";
 import { createHelpRoute } from "./routes/help";
 import { createUpdateRoute } from "./routes/update";
+import { createPublicStatsRoute } from "./routes/public-stats";
 import { startCursorScheduler } from "./services/cursorScheduler";
 import { AgentThrottleScheduler } from "./services/agentScheduler";
 import { getAgentRuntime, MATTER_WORKFLOW_AGENT_ID } from "./services/agents";
 import { ProjectBoard } from "./services/project-board";
+import { ProjectBoardPublications } from "./services/project-board-publications";
 import type { IngestEvent } from "@agent-tracker/shared";
 
 function requireAuth(cfg: ServerConfig, validKeys: Set<string>, allowPublicDashboard = true) {
@@ -123,6 +125,7 @@ export function createApp(config?: ServerConfig) {
   app.use("/v1/system-config/*", authGuard);
   app.use("/v1/system-update", authGuard);
   app.use("/v1/system-update/*", authGuard);
+  app.use("/v1/public-stats/*", requireAuth(cfg, validKeys, false));
 
   const { app: cursorRoute, service: cursorService } = createCursorRoute(db, cfg, getLogger(), validKeys);
   const agentRuntime = getAgentRuntime(db, cfg, getLogger());
@@ -175,12 +178,13 @@ export function createApp(config?: ServerConfig) {
   const agentsRoute = createAgentsRoute(db, cfg, getLogger());
   const helpRoute = createHelpRoute(cfg, validKeys);
   const updateRoute = createUpdateRoute(cfg, getLogger());
+  const publications = new ProjectBoardPublications(db, cfg.publicStats ?? DEFAULT_PUBLIC_STATS_CONFIG, getLogger(), cfg.apiKey);
 
   app.route("/", ingestRoute);
   app.route("/", otlpRoute);
   app.route("/", authRoute);
   app.route("/", publicSessionSharesRoute);
-  app.route("/", createProjectBoardRoute(db, cfg.apiKey, validKeys));
+  app.route("/", createProjectBoardRoute(db, cfg.apiKey, publications));
   app.route("/", sessionsRoute);
   app.route("/", sessionSharesRoute);
   app.route("/", turnsRoute);
@@ -191,6 +195,8 @@ export function createApp(config?: ServerConfig) {
   app.route("/", createMemoriesRoute(db, cfg));
   app.route("/", helpRoute);
   app.route("/", updateRoute);
+  app.route("/", createPublicStatsRoute(publications));
+  publications.schedule();
 
   if (cfg.cursorSyncEnabled && cfg.cursorCryptoKey) {
     startCursorScheduler(cursorService, getLogger());

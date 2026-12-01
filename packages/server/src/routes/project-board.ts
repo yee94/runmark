@@ -2,8 +2,9 @@ import type { Database } from "bun:sqlite";
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { Hono, type Context } from "hono";
 import { getCookie } from "hono/cookie";
-import { createSessionToken, extractApiKey, isRequestAuthenticated, SESSION_COOKIE } from "../auth";
+import { createSessionToken, extractApiKey, SESSION_COOKIE } from "../auth";
 import { isWorkflowStage, ProjectBoard, UNASSIGNED_PROJECT } from "../services/project-board";
+import type { ProjectBoardPublications } from "../services/project-board-publications";
 
 const ranges = new Set(["today", "yesterday", "7d", "30d", "all"]);
 const shareHours = new Set([1, 24, 168, 720]);
@@ -21,7 +22,7 @@ async function fields(c: Context): Promise<Record<string, unknown>> {
   return data && typeof data === "object" && !Array.isArray(data) ? data : {};
 }
 
-export function createProjectBoardRoute(db: Database, apiKey: string, validKeys: Set<string> = new Set([apiKey])) {
+export function createProjectBoardRoute(db: Database, apiKey: string, publications: ProjectBoardPublications) {
   const app = new Hono();
   const board = new ProjectBoard(db);
   const signature = (id: string) => createHmac("sha256", apiKey).update(`runmark-project-board-v1:${id}`).digest("base64url");
@@ -48,7 +49,8 @@ export function createProjectBoardRoute(db: Database, apiKey: string, validKeys:
   });
 
   app.get("/v1/project-boards/admin", (c) => {
-    return c.json(board.boardAdminSummaries());
+    const statuses = publications.summaries();
+    return c.json(board.boardAdminSummaries().map((item) => ({ ...item, publication_enabled: statuses.get(item.project_id) ?? null })));
   });
 
   app.get("/v1/project-boards/candidates", (c) => {
@@ -99,6 +101,7 @@ export function createProjectBoardRoute(db: Database, apiKey: string, validKeys:
 
   app.delete("/v1/project-boards/:project", (c) => {
     const removed = board.deleteBoard(c.req.param("project"));
+    if (removed) publications.schedule();
     return removed ? c.json({ deleted: true }) : c.json({ error: "该项目未生成看板" }, 404);
   });
 
@@ -111,8 +114,7 @@ export function createProjectBoardRoute(db: Database, apiKey: string, validKeys:
     const range = c.req.query("range") ?? "today";
     if (!project) return c.json({ error: "项目不存在" }, 404);
     if (!ranges.has(range)) return c.json({ error: "无效的统计区间" }, 400);
-    const canEdit = isRequestAuthenticated(c, validKeys, false);
-    return c.json({ ...board.snapshot(project, range, canEdit ? undefined : `public:${project.id}`), can_edit: canEdit });
+    return c.json({ ...board.snapshot(project, range, `public:${project.id}`), can_edit: false });
   });
 
   app.post("/v1/project-boards/:project/matters", async (c) => {

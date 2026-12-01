@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.2.61 (Server) - 2026-12-01
+
+- Publish individual project boards to Cloudflare Workers and D1. Manage the destination, credential, sync interval and status from the Dashboard.
+- Limit public metrics to the selected repository, including a separate repository check for child sessions. Send anonymous workflow events and mask recognized credentials in displayed titles.
+- Ship a read-only public board, a deployment guide, and a preview endpoint for aggregate usage.
+
 ## 0.2.60 (Server) - 2026-11-30
 
 - Use a white GPT model icon on a transparent background in the Dashboard.

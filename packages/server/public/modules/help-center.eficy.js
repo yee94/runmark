@@ -74,6 +74,13 @@ const ARTICLES = [
     eyebrow: 'OpenTelemetry',
     summary: '任意 OTLP/HTTP exporter 把 endpoint 指向本服务即可上报，无需安装插件。',
   },
+  {
+    id: 'public-stats',
+    title: '发布公开页面',
+    path: '/help/public-stats.md',
+    eyebrow: 'Cloudflare Workers',
+    summary: '把一个 Runmark 项目的实况看板发布到 Cloudflare 自定义域名。',
+  },
 ]
 
 function shellSingleQuote(value) {

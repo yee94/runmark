@@ -24,6 +24,7 @@ tags:
   - name: agents
   - name: matters
   - name: project-boards
+  - name: public-stats
   - name: system-config
   - name: help
 
@@ -247,6 +248,72 @@ paths:
         '200': { description: 只读看板及 expires_at；事项使用公开标题或原始标题 }
         '400': { description: 统计区间无效 }
         '404': { description: 链接无效、过期、已撤销或看板已停用 }
+
+  /v1/public-stats/preview:
+    get:
+      tags: [public-stats]
+      summary: 预览日统计发布数据，无出站请求或状态写入
+      description: 需管理员 Cookie 或 API Key，公开 Dashboard 也要求认证。
+      parameters:
+        - { name: days, in: query, schema: { type: integer, minimum: 1, maximum: 400 }, description: 省略时采用下一次调度窗口 }
+      responses:
+        '200': { description: 候选日期、发布载荷及同步状态 }
+        '400': { description: 天数无效 }
+        '401': { description: 未通过管理鉴权 }
+
+  /v1/public-stats/status:
+    get:
+      tags: [public-stats]
+      summary: 查询环境变量模式的公网发布状态
+      description: 需管理员 Cookie 或 API Key，公开 Dashboard 也要求认证。
+      responses:
+        '200': { description: 配置、已确认日期数和最近同步状态 }
+        '401': { description: 未通过管理鉴权 }
+
+  /v1/public-stats/boards/{project}:
+    parameters:
+      - $ref: '#/components/parameters/ProjectBoardId'
+    get:
+      tags: [public-stats]
+      summary: 查询项目看板公网发布配置和同步状态（需管理鉴权）
+      responses:
+        '200': { description: 发布配置和状态，密钥仅返回是否已设置 }
+        '404': { description: 看板不存在 }
+    put:
+      tags: [public-stats]
+      summary: 保存项目看板公网发布配置（需管理鉴权）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [endpoint, interval_minutes]
+              properties:
+                endpoint: { type: string, format: uri, description: HTTPS 上报地址 }
+                interval_minutes: { type: number, minimum: 0.25, maximum: 1440 }
+                token: { type: string, writeOnly: true, maxLength: 1024, description: 首次保存或更换地址时必填 }
+      responses:
+        '200': { description: 已保存的发布配置和状态 }
+        '400': { description: 配置无效 }
+        '404': { description: 看板不存在 }
+        '409': { description: 该域名已绑定其他项目 }
+    patch:
+      tags: [public-stats]
+      summary: 启用或停止项目看板公网发布（需管理鉴权）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [enabled]
+              properties:
+                enabled: { type: boolean }
+      responses:
+        '200': { description: 更新后的发布状态 }
+        '400': { description: 发布配置不可用 }
+        '404': { description: 看板不存在 }
 
   /health:
     get:

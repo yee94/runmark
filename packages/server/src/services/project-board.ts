@@ -9,7 +9,7 @@ export const UNASSIGNED_PROJECT = "unassigned";
 export const workflowStages = ["doing", "review", "blocked", "done"] as const;
 type Stage = typeof workflowStages[number];
 type StoredStage = Stage | "todo";
-type Project = { id: string; name: string; repo: string | null; aliases: string[] };
+type Project = { id: string; name: string; repo: string | null; aliases: string[]; strictRepository?: boolean };
 type State = {
   matter_id: string;
   project_id: string;
@@ -89,11 +89,16 @@ const projectSessions = `
       AND EXISTS (SELECT 1 FROM json_each($aliases) a WHERE a.value = s.repo_url) != $unassigned
     UNION
     SELECT s.id FROM sessions s JOIN project_sessions p ON s.parent_session_id = p.id
+    WHERE $strictRepository = 0 OR EXISTS (SELECT 1 FROM json_each($aliases) a WHERE a.value = s.repo_url)
   )
 `;
 
 function projectParams(project: Project) {
-  return { $aliases: JSON.stringify(project.aliases), $unassigned: Number(project.id === UNASSIGNED_PROJECT) };
+  return {
+    $aliases: JSON.stringify(project.aliases),
+    $unassigned: Number(project.id === UNASSIGNED_PROJECT),
+    $strictRepository: Number(project.strictRepository === true),
+  };
 }
 
 function stateFields(state: State) {
@@ -124,6 +129,14 @@ export class ProjectBoard {
       projects.set(id, project);
     }
     return [...projects.values()].sort((a, b) => a.name.localeCompare(b.name)).concat(unassigned);
+  }
+
+  metricsProject(boardId: string, matches: (remote: string) => boolean): Project | null {
+    const board = this.generatedBoard(boardId, true);
+    if (!board?.repo) return null;
+    const aliases = this.db.query<{ repo_url: string }, []>(`SELECT DISTINCT repo_url FROM sessions WHERE repo_url IS NOT NULL`)
+      .all().map(({ repo_url }) => repo_url).filter(matches);
+    return { id: board.project_id, name: board.name, repo: board.repo, aliases, strictRepository: true };
   }
 
   generatedBoards(onlyEnabled = false): GeneratedBoard[] {
@@ -177,6 +190,7 @@ export class ProjectBoard {
   deleteBoard(projectIdValue: string): boolean {
     return this.db.transaction(() => {
       this.db.query("DELETE FROM project_board_shares WHERE project_id = ?").run(projectIdValue);
+      this.db.query("UPDATE project_board_publications SET enabled = 0, revision = revision + 1 WHERE project_id = ?").run(projectIdValue);
       return this.db.query("DELETE FROM project_boards WHERE project_id = ?").run(projectIdValue).changes > 0;
     })();
   }
@@ -381,15 +395,19 @@ export class ProjectBoard {
     return { cards, hidden_done_count: hiddenDone };
   }
 
-  snapshot(project: Project, range: string, shareId?: string) {
-    const now = new Date();
+  private snapshotBounds(range: string, now: Date) {
     const { year, month, day } = beijingParts(now);
-    const todayStart = beijingDateStart(year, month, day).toISOString();
-    const bounds = range === "yesterday"
+    return range === "yesterday"
       ? { from: beijingDateStart(year, month, day - 1).toISOString(), to: new Date(beijingDateStart(year, month, day).getTime() - 1).toISOString() }
       : range === "30d"
         ? { from: new Date(now.getTime() - 30 * 86_400_000).toISOString(), to: now.toISOString() }
         : resolveStatsRange(range);
+  }
+
+  metricsSnapshot(project: Project, range: string, now = new Date(), allCards = this.cards(project.id)) {
+    const { year, month, day } = beijingParts(now);
+    const todayStart = beijingDateStart(year, month, day).toISOString();
+    const bounds = this.snapshotBounds(range, now);
     const params = { ...projectParams(project), $from: bounds.from, $to: bounds.to };
     const bucketFormat = range === "today" || range === "yesterday" ? "%Y-%m-%d %H:00" : "%Y-%m-%d";
     const buckets = this.db.query<{ bucket: string; tokens: number; usd: number; turns: number }, typeof params>(`
@@ -507,8 +525,46 @@ export class ProjectBoard {
       return { model, ...totals, cny: displayCny(totals.usd) };
     }).sort((a, b) => b.tokens - a.tokens || a.model.localeCompare(b.model)).slice(0, 8);
 
+    const doneCount = allCards.filter((c) => c.stage === "done").length;
+    const firstDay = cumRow.first_at ? new Date(Date.parse(cumRow.first_at) + 8 * 3_600_000).toISOString().slice(0, 10) : null;
+    const spanDays = firstDay ? Math.max(1, Math.floor((beijingDateStart(year, month, day).getTime() - Date.parse(`${firstDay}T00:00:00+08:00`)) / 86_400_000) + 1) : 0;
+
+    return {
+      stats: { ...totals, cny: displayCny(totals.usd), trend, trend_limited: start > first },
+      live: {
+        active_sessions: liveRow.active_sessions,
+        today_sessions: liveRow.today_sessions,
+        per_min_tokens: Math.round(perMinTokens),
+        per_min_usd: perMinUsd,
+        per_min_cny: displayCny(perMinUsd),
+      },
+      cumulative: {
+        days: spanDays,
+        active_days: cumRow.active_days,
+        first_day: firstDay,
+        tokens: cumRow.tokens,
+        usd: cumRow.usd,
+        cny: displayCny(cumRow.usd),
+        turns: cumRow.turns,
+        sessions: cumRow.sessions,
+        tool_calls: toolRow.tool_calls,
+        additions: toolRow.additions,
+        deletions: toolRow.deletions,
+        lines_changed: toolRow.additions + toolRow.deletions,
+        models_count: cumRow.models_count,
+        done_matters: doneCount,
+        total_matters: allCards.length,
+      },
+      heatmap,
+      models: modelRows,
+    };
+  }
+
+  snapshot(project: Project, range: string, shareId?: string) {
+    const now = new Date();
     const allCards = this.cards(project.id);
-    const { cards: rawCards, hidden_done_count } = this.visibleCards(project.id, range, bounds);
+    const metrics = this.metricsSnapshot(project, range, now, allCards);
+    const { cards: rawCards, hidden_done_count } = this.visibleCards(project.id, range, this.snapshotBounds(range, now));
     const cardById = new Map(allCards.map((c) => [c.matter_id, c]));
     const cards = rawCards.map((card) => shareId ? {
       id: digest(`${shareId}:${card.matter_id}`).slice(0, 24),
@@ -544,40 +600,10 @@ export class ProjectBoard {
       };
     }).filter((ev) => ev.from_stage !== ev.to_stage);
 
-    const doneCount = allCards.filter((c) => c.stage === "done").length;
-    const firstDay = cumRow.first_at ? new Date(Date.parse(cumRow.first_at) + 8 * 3_600_000).toISOString().slice(0, 10) : null;
-    const spanDays = firstDay ? Math.max(1, Math.floor((beijingDateStart(year, month, day).getTime() - Date.parse(`${firstDay}T00:00:00+08:00`)) / 86_400_000) + 1) : 0;
-
     return {
       project: { ...(!shareId ? { id: project.id, repo: project.repo } : {}), name: project.name },
       updated_at: now.toISOString(),
-      stats: { ...totals, cny: displayCny(totals.usd), trend, trend_limited: start > first },
-      live: {
-        active_sessions: liveRow.active_sessions,
-        today_sessions: liveRow.today_sessions,
-        per_min_tokens: Math.round(perMinTokens),
-        per_min_usd: perMinUsd,
-        per_min_cny: displayCny(perMinUsd),
-      },
-      cumulative: {
-        days: spanDays,
-        active_days: cumRow.active_days,
-        first_day: firstDay,
-        tokens: cumRow.tokens,
-        usd: cumRow.usd,
-        cny: displayCny(cumRow.usd),
-        turns: cumRow.turns,
-        sessions: cumRow.sessions,
-        tool_calls: toolRow.tool_calls,
-        additions: toolRow.additions,
-        deletions: toolRow.deletions,
-        lines_changed: toolRow.additions + toolRow.deletions,
-        models_count: cumRow.models_count,
-        done_matters: doneCount,
-        total_matters: allCards.length,
-      },
-      heatmap,
-      models: modelRows,
+      ...metrics,
       recent_events: recentEvents,
       hidden_done_count,
       cards,

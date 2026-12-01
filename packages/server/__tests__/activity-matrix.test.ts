@@ -12,8 +12,8 @@ test.each([
   const tooltipStart = html.indexOf("const ActivityTooltip =");
   const tooltip = html.slice(tooltipStart, html.indexOf("// 全部日行模型", tooltipStart));
   const render = runInNewContext(compiler.transformSync(tooltip) + "\nActivityTooltip", {
-    formatTokens,
     component: (fn: unknown) => fn,
+    formatTokens,
     activityHover: { value: { key: "2026-11-03", tokens, x: 100, y: 100 } },
     h: (type: unknown, props: unknown, ...children: unknown[]) => ({ type, props, children }),
   });

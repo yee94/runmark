@@ -10,6 +10,7 @@ export {
   getModelPricingAliases,
 } from "./model-id";
 export { SKIP_TOOL_NAMES, shouldSkipTool } from "./skip-tools";
+export * from "./public-stats";
 
 // ============================================================================
 // Ingestion API contracts
