@@ -1,5 +1,7 @@
 import { component, computed } from 'eficy'
 
+const PanelGlass = globalThis.RunmarkGlass?.PanelGlass || (() => null)
+
 export function createModelRow(ctx) {
   const { formatTokens, formatCost, formatDuration, resolveModelIconUrl, ChevronIcon } = ctx
 
@@ -57,6 +59,7 @@ export function createModelsPage(ctx) {
 
   const ModelsPage = component(() => (
     <div className="session-table-panel panel-card fade-up">
+      <PanelGlass />
       <div className="session-table-head">
         <SectionTitle title="模型统计" subtitle="跨渠道汇总 · 展开查看来源明细" />
         <span className="count-chip">{byModel.value.length + ' models'}</span>

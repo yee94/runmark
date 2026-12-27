@@ -1,17 +1,21 @@
 import { component, computed, effect, peek, signal } from 'eficy'
 import * as shadcnUi from 'shadcn'
 
+const PanelGlass = globalThis.RunmarkGlass?.PanelGlass || (() => null)
+
+const GlassButton = globalThis.RunmarkGlass?.RunmarkButton || 'button'
+
 const {
   Button,
-  Input,
   Dialog,
   DialogClose,
-  DialogContent,
   DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
 } = shadcnUi
+const DialogContent = globalThis.RunmarkGlass?.glassDialog(shadcnUi.DialogContent) || shadcnUi.DialogContent
+const Input = globalThis.RunmarkGlass?.glassField(shadcnUi.Input) || shadcnUi.Input
 const {
   Plus,
   ExternalLink,
@@ -263,6 +267,7 @@ export function createProjectBoardsPage({
 
   const ProjectBoardsPage = component(() => (
     <div className="session-table-panel panel-card fade-up">
+      <PanelGlass />
       <div className="session-table-head">
         <SectionTitle
           title="项目实况看板"
@@ -272,7 +277,7 @@ export function createProjectBoardsPage({
           <span className="count-chip">
             {'运行中 ' + runningCount.value + (stoppedCount.value > 0 ? ' · 已停止 ' + stoppedCount.value : '')}
           </span>
-          <Button
+          <GlassButton as={Button}
             size="sm"
             variant="ghost"
             onClick={() => void loadBoards()}
@@ -280,8 +285,8 @@ export function createProjectBoardsPage({
             aria-label="刷新列表"
           >
             <RefreshCw size={14} className={loading.value ? 'animate-spin' : ''} />
-          </Button>
-          <Button
+          </GlassButton>
+          <GlassButton as={Button}
             size="sm"
             disabled={needsLogin.value}
             onClick={() => {
@@ -292,7 +297,7 @@ export function createProjectBoardsPage({
           >
             <Plus size={14} style={{ marginRight: '4px' }} />
             新增看板
-          </Button>
+          </GlassButton>
         </div>
       </div>
 
@@ -305,7 +310,7 @@ export function createProjectBoardsPage({
       {needsLogin.value ? (
         <form className="project-board-admin-empty project-board-admin-actions" onSubmit={signIn}>
           <Input name="password" type="password" aria-label="访问密码" placeholder="访问密码" autoComplete="current-password" required />
-          <Button type="submit" size="sm" disabled={signingIn.value}>登录</Button>
+          <GlassButton as={Button} type="submit" size="sm" disabled={signingIn.value}>登录</GlassButton>
         </form>
       ) : boards.value.length === 0 && !loading.value ? (
         <div className="project-board-admin-empty">
@@ -365,7 +370,7 @@ export function createProjectBoardsPage({
                       {item.active_matters + ' / ' + item.total_matters}
                     </div>
 
-                    <div className="session-muted-col" style={{ textAlign: 'right' }} title={item.last_activity_at ? formatDateTime(item.last_activity_at) : ''}>
+                    <div className="session-muted-col project-board-activity" title={item.last_activity_at ? formatDateTime(item.last_activity_at) : ''}>
                       {item.last_activity_at ? formatRelativeTime(item.last_activity_at) : '—'}
                     </div>
 
@@ -389,7 +394,7 @@ export function createProjectBoardsPage({
                       )}
 
                       {item.enabled ? (
-                        <button
+                        <GlassButton
                           type="button"
                           className="project-board-action-btn"
                           disabled={isBusy}
@@ -398,10 +403,10 @@ export function createProjectBoardsPage({
                         >
                           {isCopied ? <Check size={12} /> : <Copy size={12} />}
                           <span>{isCopied ? '已复制' : '分享'}</span>
-                        </button>
+                        </GlassButton>
                       ) : null}
 
-                      <button
+                      <GlassButton
                         type="button"
                         className={'project-board-action-btn' + (item.enabled && item.publication_enabled ? ' project-board-action-btn--enable' : '')}
                         onClick={() => void loadPublication(item, true)}
@@ -409,9 +414,9 @@ export function createProjectBoardsPage({
                       >
                         <Globe size={12} />
                         <span>公网发布</span>
-                      </button>
+                      </GlassButton>
 
-                      <button
+                      <GlassButton
                         type="button"
                         className={'project-board-action-btn ' + (item.enabled ? 'project-board-action-btn--warn' : 'project-board-action-btn--enable')}
                         disabled={isBusy}
@@ -419,9 +424,9 @@ export function createProjectBoardsPage({
                       >
                         {item.enabled ? <Pause size={12} /> : <Play size={12} />}
                         <span>{isBusy ? '处理中' : item.enabled ? '停止' : '启用'}</span>
-                      </button>
+                      </GlassButton>
 
-                      <button
+                      <GlassButton
                         type="button"
                         className="project-board-action-btn project-board-action-btn--danger"
                         disabled={isBusy}
@@ -429,7 +434,7 @@ export function createProjectBoardsPage({
                         title="移除看板配置"
                       >
                         <Trash2 size={12} />
-                      </button>
+                      </GlassButton>
                     </div>
                   </div>
                 )
@@ -463,9 +468,9 @@ export function createProjectBoardsPage({
                       </span>
                       <span className="project-board-publication-meta">{publication.value.last_published_at ? '最近上报 ' + formatDateTime(publication.value.last_published_at) : '尚无上报记录'}</span>
                     </div>
-                    <Button type="button" size="sm" variant="ghost" onClick={() => void loadPublication(publicationTarget.value)} disabled={publicationBusy.value} aria-label="刷新发布状态">
+                    <GlassButton as={Button} type="button" size="sm" variant="ghost" onClick={() => void loadPublication(publicationTarget.value)} disabled={publicationBusy.value} aria-label="刷新发布状态">
                       <RefreshCw size={14} />
-                    </Button>
+                    </GlassButton>
                   </div>
                   {publication.value.last_error ? <p className="project-board-publication-error">{publication.value.last_error}</p> : null}
                   <label className="project-board-publication-field">
@@ -486,18 +491,18 @@ export function createProjectBoardsPage({
                   <p className="project-board-publication-meta">启用后公开此仓库的实时用量、费用、模型和事项标题。停发会保留公网历史。</p>
                 </>
               ) : publicationBusy.value ? <p className="project-board-publication-meta">正在加载发布配置…</p> : (
-                <Button type="button" variant="outline" size="sm" onClick={() => void loadPublication(publicationTarget.value)}>重新加载</Button>
+                <GlassButton as={Button} type="button" variant="outline" size="sm" onClick={() => void loadPublication(publicationTarget.value)}>重新加载</GlassButton>
               )}
             </div>
             <DialogFooter className="project-board-dialog-footer">
               {publication.value?.configured ? (
-                <Button type="button" variant={publication.value.enabled ? 'outline' : 'default'} size="sm"
+                <GlassButton as={Button} type="button" variant={publication.value.enabled ? 'outline' : 'default'} size="sm"
                   disabled={publicationBusy.value || (!publication.value.enabled && (publicationDirty.value || !publication.value.board_enabled || !publication.value.has_token))}
                   onClick={() => { void updatePublication(publicationTarget.value, { method: 'PATCH', data: { enabled: !publication.value.enabled } }) }}>
                   {publication.value.enabled ? '停止发布' : '启用发布'}
-                </Button>
+                </GlassButton>
               ) : null}
-              <Button type="submit" variant={publicationDirty.value ? 'default' : 'outline'} size="sm" disabled={publicationBusy.value || !publication.value || !publicationDirty.value}>保存配置</Button>
+              <GlassButton as={Button} type="submit" variant={publicationDirty.value ? 'default' : 'outline'} size="sm" disabled={publicationBusy.value || !publication.value || !publicationDirty.value}>保存配置</GlassButton>
             </DialogFooter>
           </form>
         </DialogContent>
@@ -518,7 +523,7 @@ export function createProjectBoardsPage({
               <Search size={14} className="project-board-dialog-search-icon" />
               <Input
                 className="project-board-dialog-input"
-                placeholder="搜索项目名称或仓库路径…"
+                aria-label="搜索项目" placeholder="搜索项目名称或仓库路径"
                 value={createQuery.value}
                 onChange={(e) => { createQuery.value = e.target.value }}
               />
@@ -538,14 +543,14 @@ export function createProjectBoardsPage({
                         <span className="project-board-candidate-name" title={cand.name}>{cand.name}</span>
                         <span className="project-board-candidate-repo" title={cand.repo || cand.id}>{cand.repo || cand.id}</span>
                       </div>
-                      <button
+                      <GlassButton
                         type="button"
                         className="project-board-action-btn project-board-action-btn--primary"
                         disabled={Boolean(creatingId.value)}
                         onClick={() => void createBoard(cand.id)}
                       >
                         {isCreating ? '生成中…' : '生成看板'}
-                      </button>
+                      </GlassButton>
                     </div>
                   )
                 })
@@ -555,7 +560,7 @@ export function createProjectBoardsPage({
 
           <DialogFooter className="project-board-dialog-footer">
             <DialogClose asChild>
-              <Button variant="ghost" size="sm">关闭</Button>
+              <GlassButton as={Button} variant="ghost" size="sm">关闭</GlassButton>
             </DialogClose>
           </DialogFooter>
         </DialogContent>
@@ -571,12 +576,12 @@ export function createProjectBoardsPage({
             </DialogDescription>
           </DialogHeader>
           <DialogFooter className="project-board-dialog-footer">
-            <Button variant="ghost" size="sm" onClick={() => { deleteTarget.value = null }} disabled={deleting.value}>
+            <GlassButton as={Button} variant="ghost" size="sm" onClick={() => { deleteTarget.value = null }} disabled={deleting.value}>
               取消
-            </Button>
-            <Button variant="destructive" size="sm" onClick={() => void confirmDelete()} disabled={deleting.value}>
+            </GlassButton>
+            <GlassButton as={Button} variant="destructive" size="sm" onClick={() => void confirmDelete()} disabled={deleting.value}>
               {deleting.value ? '移除中…' : '确认移除'}
-            </Button>
+            </GlassButton>
           </DialogFooter>
         </DialogContent>
       </Dialog>

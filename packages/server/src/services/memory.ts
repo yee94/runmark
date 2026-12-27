@@ -59,8 +59,10 @@ export class MemoryService {
     return null;
   }
 
-  extractionExclusions(context: MemoryContext) {
-    const namespaces = this.namespaces(context);
+  extractionExclusions(context: MemoryContext, agentOnly = false) {
+    const targetAgent = context.agent_key ?? "";
+    const namespaces = this.namespaces(context).filter(ns => !agentOnly || ns.agent_key === targetAgent);
+    if (!namespaces.length) return [];
     return this.db.query(`SELECT m.id,m.name,m.type,s.assessment_json FROM memories m
       LEFT JOIN memory_sources s ON s.memory_id=m.id AND s.revision=m.revision
       WHERE m.project_id IN (${namespaces.map(() => "?").join(",")}) AND m.status='forgotten' ORDER BY m.id`)
@@ -69,6 +71,23 @@ export class MemoryService {
         try { reason = JSON.parse(row.assessment_json ?? "null")?.retention_reason ?? null; } catch {}
         return { id: row.id, name: row.name, type: row.type, reason };
       });
+  }
+
+  activeCount(context: MemoryContext): number {
+    const ns = this.namespace(context);
+    return (this.db.query("SELECT COUNT(*) AS count FROM memories WHERE project_id=? AND status='active'").get(ns.id) as { count: number }).count;
+  }
+
+  staleConsolidationNamespaces(minActive = 20): Array<{ id: string; context: MemoryContext; active_count: number }> {
+    const result: Array<{ id: string; context: MemoryContext; active_count: number }> = [];
+    for (const scope of this.scopes().items) {
+      if (scope.active_count < minActive) continue;
+      const snapshot = this.db.query("SELECT basis_version FROM memory_index_snapshots WHERE namespace_id=? ORDER BY sequence DESC LIMIT 1").get(scope.id) as { basis_version: string } | null;
+      if (!snapshot || snapshot.basis_version !== this.recordVersion([scope.id])) {
+        result.push({ id: scope.id, context: scope.context, active_count: scope.active_count });
+      }
+    }
+    return result;
   }
 
   migrateWorkspaceMemories() {
@@ -204,11 +223,15 @@ export class MemoryService {
     if (!["updated", "recall_asc", "recall_desc"].includes(sort)) return fail(400, "Invalid memory sort");
     const limit = options.limit ?? 50;
     if (!Number.isInteger(limit) || limit < 1 || limit > 200) return fail(400, "limit must be 1–200");
-    let after = { updated_at: "", id: "", priority: 99, recall_count: 0 };
+    let after: { updated_at: string; id: string; priority: number; recall_count: number; global_done?: boolean; global_after?: { priority: number; updated_at: string; id: string } } = { updated_at: "", id: "", priority: 99, recall_count: 0 };
     if (options.cursor) {
       try {
         const parsed = JSON.parse(Buffer.from(options.cursor, "base64url").toString());
-        if (parsed.project_id !== selection || typeof parsed.updated_at !== "string" || typeof parsed.id !== "string" || !Number.isInteger(parsed.priority) || (parsed.sort ?? "updated") !== sort || (sort !== "updated" && (!Number.isInteger(parsed.recall_count) || parsed.recall_count < 0))) throw new Error();
+        const validGlobalAfter = parsed.global_after === undefined || (
+          typeof parsed.global_after === "object" && parsed.global_after !== null
+          && typeof parsed.global_after.updated_at === "string" && typeof parsed.global_after.id === "string" && Number.isInteger(parsed.global_after.priority)
+        );
+        if (parsed.project_id !== selection || typeof parsed.updated_at !== "string" || typeof parsed.id !== "string" || !Number.isInteger(parsed.priority) || (parsed.sort ?? "updated") !== sort || (sort !== "updated" && (!Number.isInteger(parsed.recall_count) || parsed.recall_count < 0)) || (parsed.global_done !== undefined && typeof parsed.global_done !== "boolean") || !validGlobalAfter) throw new Error();
         after = parsed;
       } catch { return fail(400, "Invalid project cursor"); }
     }
@@ -216,21 +239,32 @@ export class MemoryService {
     const countExpr = "COALESCE((SELECT recall_count FROM memory_recall_stats WHERE memory_id=memories.id),0)";
     const position = sort === "updated" ? `(? = '' OR ${orderPriority} < ? OR (${orderPriority} = ? AND (updated_at < ? OR (updated_at = ? AND id > ?))))`
       : `(? = '' OR ${countExpr} ${sort === "recall_asc" ? ">" : "<"} ? OR (${countExpr} = ? AND id > ?))`;
+    const globalFilter = sort === "updated" && after.global_done
+      ? "AND scope != 'global'"
+      : sort === "updated" && after.global_after
+      ? `AND (scope != 'global' OR ${orderPriority} < ? OR (${orderPriority} = ? AND (updated_at < ? OR (updated_at = ? AND id > ?))))`
+      : "";
+    const globalArgs = sort === "updated" && !after.global_done && after.global_after
+      ? [after.global_after.priority, after.global_after.priority, after.global_after.updated_at, after.global_after.updated_at, after.global_after.id]
+      : [];
     const order = sort === "updated" ? `${orderPriority} DESC, updated_at DESC, id ASC` : `${countExpr} ${sort === "recall_asc" ? "ASC" : "DESC"}, id ASC`;
     const positionArgs = sort === "updated" ? [after.id, after.priority, after.priority, after.updated_at, after.updated_at, after.id] : [after.id, after.recall_count, after.recall_count, after.id];
     const rows = this.db.query(`SELECT *, ${recallColumns} FROM memories WHERE project_id IN (${namespaces.map(() => "?").join(",")}) AND status = ? AND (? = '' OR type = ?)
       AND (? = '' OR instr(lower(name || ' ' || description || ' ' || body), lower(?)) > 0)
-      AND ${position}
-      ORDER BY ${order} LIMIT ?`).all(...namespaces.map(n => n.id), status, options.type ?? "", options.type ?? "", options.query ?? "", options.query ?? "", ...positionArgs, limit + 1) as MemoryRow[];
+      AND ${position} ${globalFilter}
+      ORDER BY ${order} LIMIT ?`).all(...namespaces.map(n => n.id), status, options.type ?? "", options.type ?? "", options.query ?? "", options.query ?? "", ...positionArgs, ...globalArgs, limit + 1) as MemoryRow[];
     const items = rows.slice(0, limit).map(metadata);
     const last = items.at(-1);
     const has_more = rows.length > limit;
-    const next = has_more && last ? (sort === "updated" ? this.cursor({ ...last, project_id: selection }, context.view === "all") : Buffer.from(JSON.stringify({ project_id: selection, updated_at: last.updated_at, id: last.id, priority: 0, recall_count: last.recall_count, sort })).toString("base64url")) : null;
+    const carryGlobal = last && last.scope !== "global"
+      ? { ...(after.global_done ? { global_done: true } : {}), ...(after.global_after ? { global_after: after.global_after } : {}) }
+      : {};
+    const next = has_more && last ? (sort === "updated" ? this.cursor({ ...last, project_id: selection }, context.view === "all", carryGlobal) : Buffer.from(JSON.stringify({ project_id: selection, updated_at: last.updated_at, id: last.id, priority: 0, recall_count: last.recall_count, sort })).toString("base64url")) : null;
     return { project, namespaces, items, has_more, next_cursor: next };
   }
 
-  private cursor(row: { project_id: string; updated_at: string; id: string; scope: MemoryScope; agent_key: string }, chronological = false) {
-    return Buffer.from(JSON.stringify({ project_id: row.project_id, updated_at: row.updated_at, id: row.id, priority: chronological ? 0 : priority(row) })).toString("base64url");
+  private cursor(row: { project_id: string; updated_at: string; id: string; scope: MemoryScope; agent_key: string }, chronological = false, extra: { global_done?: boolean; global_after?: { priority: number; updated_at: string; id: string } } = {}) {
+    return Buffer.from(JSON.stringify({ project_id: row.project_id, updated_at: row.updated_at, id: row.id, priority: chronological ? 0 : priority(row), ...extra })).toString("base64url");
   }
 
   catalog(context: MemoryContext) {
@@ -308,20 +342,113 @@ export class MemoryService {
     return entries;
   }
 
+  recallCandidates(context: MemoryContext, excluded: Set<string>, limit = 200) {
+    const entries = this.indexEntries(context).filter(entry => !excluded.has(entry.id));
+    if (entries.length <= limit || context.view !== "effective") return entries.slice(0, limit);
+    const projectEntries = entries.filter(entry => entry.item.scope === "project");
+    const globalEntries = entries.filter(entry => entry.item.scope === "global");
+    if (!projectEntries.length || !globalEntries.length) return entries.slice(0, limit);
+    const globalReserve = Math.min(globalEntries.length, Math.floor(limit * 0.35));
+    const projectTake = Math.min(projectEntries.length, limit - globalReserve);
+    const globalTake = Math.min(globalEntries.length, limit - projectTake);
+    return [...projectEntries.slice(0, projectTake), ...globalEntries.slice(0, globalTake)];
+  }
+
+  private formatIndexLine(context: MemoryContext, entry: MemoryIndexEntry & { item: ReturnType<typeof metadata> }) {
+    const { item, description } = entry;
+    const hook = description.replace(/[\\[\]<>`*_]/g, "\\$&");
+    return `- [${item.name}](/v1/memories/${item.id}?${this.indexItemQuery(context, item)}) — [${item.scope}${item.agent_key ? ` / ${item.agent_key.replace(/[\\[\]<>`*_]/g, "\\$&")}` : " / shared"}] ${hook}`;
+  }
+
+  private indexItemQuery(context: MemoryContext, item: { scope: MemoryScope; agent_key: string }) {
+    if (item.scope === "global") {
+      return new URLSearchParams({ scope: "global", ...(item.agent_key ? { agent_key: item.agent_key } : {}) }).toString();
+    }
+    if (context.view === "all" || context.view === "projects") {
+      return new URLSearchParams({ view: context.view, ...(item.agent_key ? { agent_key: item.agent_key } : {}) }).toString();
+    }
+    if (context.session_id) {
+      return new URLSearchParams({ session_id: context.session_id, ...(item.agent_key ? { agent_key: item.agent_key } : {}) }).toString();
+    }
+    const base = this.namespace({ ...context, scope: "project", agent_key: item.agent_key }).context;
+    const params: Record<string, string> = {};
+    if (base.repo_url) params.repo_url = base.repo_url;
+    else if (base.project_id) params.project_id = base.project_id;
+    if (item.agent_key) params.agent_key = item.agent_key;
+    return new URLSearchParams(params).toString();
+  }
+
   index(context: MemoryContext) {
     const result = this.list(context, { limit: 200 });
     const entries = this.indexEntries(context);
+    const MAX_LINES = 200;
+    const MAX_CHARS = 24_500;
+    const GLOBAL_RESERVE_LINES = 70;
+    const GLOBAL_RESERVE_CHARS = 8_500;
+    const projectEntries = context.view === "effective" ? entries.filter(e => e.item.scope === "project") : [];
+    const globalEntries = context.view === "effective" ? entries.filter(e => e.item.scope === "global") : [];
     const lines: string[] = [];
-    let used = 0;
-    for (const { item, description } of entries) {
-      const hook = description.replace(/[\\[\]<>`*_]/g, "\\$&");
-      const line = `- [${item.name}](/v1/memories/${item.id}?${this.projectQuery(context)}) — [${item.scope}${item.agent_key ? ` / ${item.agent_key.replace(/[\\[\]<>`*_]/g, "\\$&")}` : " / shared"}] ${hook}`;
-      if (lines.length >= 200 || used + line.length + 1 > 24500) break;
-      lines.push(line); used += line.length + 1;
+    let next_cursor: string | null = null;
+    const selection = result.namespaces.map(n => n.id).sort().join(",");
+    const anyCurated = entries.some(entry => entry.curated);
+
+    if (context.view === "effective" && projectEntries.length && globalEntries.length) {
+      const globalLines = globalEntries.map(entry => ({ entry, line: this.formatIndexLine(context, entry) }));
+      const projectLines = projectEntries.map(entry => ({ entry, line: this.formatIndexLine(context, entry) }));
+      let reserveLines = 0;
+      let reserveChars = 0;
+      for (const { line } of globalLines) {
+        if (reserveLines >= GLOBAL_RESERVE_LINES || reserveChars + line.length + 1 > GLOBAL_RESERVE_CHARS) break;
+        reserveLines++;
+        reserveChars += line.length + 1;
+      }
+      const selectedProject: typeof projectLines = [];
+      let used = 0;
+      for (const item of projectLines) {
+        if (selectedProject.length >= MAX_LINES - reserveLines || used + item.line.length + 1 > MAX_CHARS - reserveChars) break;
+        selectedProject.push(item);
+        used += item.line.length + 1;
+      }
+      const selectedGlobal: typeof globalLines = [];
+      for (const item of globalLines) {
+        if (selectedProject.length + selectedGlobal.length >= MAX_LINES || used + item.line.length + 1 > MAX_CHARS) break;
+        selectedGlobal.push(item);
+        used += item.line.length + 1;
+      }
+      for (const item of selectedProject) lines.push(item.line);
+      for (const item of selectedGlobal) lines.push(item.line);
+      const has_more = lines.length < entries.length;
+      if (has_more && !anyCurated) {
+        if (selectedProject.length < projectLines.length && selectedProject.length > 0) {
+          const lastProject = selectedProject.at(-1)!.entry.item;
+          const globalDone = selectedGlobal.length >= globalLines.length;
+          const lastGlobal = selectedGlobal.at(-1)?.entry.item;
+          next_cursor = this.cursor(
+            { ...lastProject, project_id: selection },
+            false,
+            globalDone
+              ? { global_done: true }
+              : lastGlobal
+              ? { global_after: { priority: priority(lastGlobal), updated_at: lastGlobal.updated_at, id: lastGlobal.id } }
+              : {},
+          );
+        } else {
+          const last = (selectedGlobal.at(-1) ?? selectedProject.at(-1))?.entry.item;
+          if (last) next_cursor = this.cursor({ ...last, project_id: selection }, false);
+        }
+      }
+    } else {
+      let used = 0;
+      for (const entry of entries) {
+        const line = this.formatIndexLine(context, entry);
+        if (lines.length >= MAX_LINES || used + line.length + 1 > MAX_CHARS) break;
+        lines.push(line); used += line.length + 1;
+      }
+      const has_more = lines.length < entries.length;
+      const last = entries[lines.length - 1]?.item;
+      next_cursor = has_more && last && !anyCurated ? this.cursor({ ...last, project_id: selection }, context.view === "all") : null;
     }
     const has_more = lines.length < entries.length;
-    const last = entries[lines.length - 1]?.item;
-    const next_cursor = has_more && last && !entries.some(entry => entry.curated) ? this.cursor({ ...last, project_id: result.namespaces.map(n => n.id).sort().join(",") }, context.view === "all") : null;
     const continuation = `/v1/memories?${this.projectQuery(context)}${next_cursor ? `&cursor=${encodeURIComponent(next_cursor)}` : ""}`;
     const markdown = lines.join("\n");
     const state = this.indexState(context);
@@ -333,7 +460,7 @@ export class MemoryService {
     if (context.view === "projects" || context.view === "all") return new URLSearchParams({ view: context.view, agent_key: context.agent_key ?? "" }).toString();
     // 使用已规范化身份，避免把 remote 中的凭据放进派生链接。
     if (context.view === "effective" && !context.session_id) {
-      const safe: MemoryContext = { view: "effective", agent_key: context.agent_key, hostname: context.hostname, directory: context.directory, project_id: context.project_id };
+      const safe: MemoryContext = { view: "effective", agent_key: context.agent_key, project_id: context.project_id };
       if (context.repo_url) {
         try {
           const project = this.resolveProject({ repo_url: context.repo_url });
@@ -469,6 +596,7 @@ export class MemoryService {
         if (typeof row.name !== "string" || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(row.name) || row.name.length > 100) return fail(400, "name must be short kebab-case");
         if (typeof row.description !== "string" || !row.description.trim() || /[\r\n]/.test(row.description) || row.description.length > 1000) return fail(400, "description must be a single-line reading hook (max 1000 characters)");
         if (!["user", "feedback", "project", "reference"].includes(row.type)) return fail(400, "Invalid memory type");
+        if (project.scope === "global" && row.type === "project" && (!source.explicit || source.job_id)) return fail(422, "Automatic extraction cannot store type=project in global scope; use project scope with a matching repository or skip");
         if (typeof row.body !== "string" || !row.body.trim() || row.body.length > 100000 || /^\s*---(?:\r?\n|$)/.test(row.body)) return fail(400, "body must be Markdown without frontmatter (max 100000 characters)");
         if (["feedback", "project"].includes(row.type) && (!/Why:\s*\S/i.test(row.body) || !/How to apply:\s*\S/i.test(row.body))) return fail(400, "feedback/project require Why: and How to apply:");
       } else { row.body = ""; row.description = ""; }

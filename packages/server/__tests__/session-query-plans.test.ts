@@ -68,6 +68,16 @@ test("startup migrates existing databases with session/time indexes and is safe 
   }
 });
 
+test("startup backfills legacy session models once", () => {
+  db.exec("DROP TABLE schema_migrations");
+  prepare("UPDATE sessions SET model = 'first' WHERE id = 'history'").run();
+  initializeDatabase(db);
+  expect(prepare("SELECT model FROM sessions WHERE id = 'history'").get()).toEqual({ model: "first, test" });
+  observed.length = 0;
+  initializeDatabase(db);
+  expect(observed.some(sql => sql.includes("GROUP_CONCAT(DISTINCT t.model)"))).toBe(false);
+});
+
 test.each(["messages", "turns", "tool-calls"])("session %s reads ordered history directly from a session/time index", async (endpoint) => {
   const response = await app.request(`/v1/sessions/history/${endpoint}`);
   expect(response.status).toBe(200);

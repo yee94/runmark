@@ -83,7 +83,10 @@ export function backupStorage(db: Database, directory: string) {
           if (!existsSync(source)) throw new Error(`Missing payload shard: ${month}`);
           const shard = new Database(source, { readonly: true });
           const target = join(stage, `${month}.db`);
-          try { snapshot(shard, target); } finally { shard.close(); }
+          try {
+            shard.exec("PRAGMA busy_timeout=5000");
+            snapshot(shard, target);
+          } finally { shard.close(); }
           info = publishObject(root, target);
           copiedMonths.push(month);
         }

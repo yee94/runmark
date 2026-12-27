@@ -254,6 +254,10 @@ Runmark Server 0.2.58 及以上版本支持。登录 Dashboard 进入「项目�
 
 实时看板会公开精确 Token、估算费用、模型名称、小时活跃度和事项标题。原标题含内部信息时，启用前先设置公开标题。停止同步后，已发布的数据仍保存在 D1。字段和清理步骤见[公网用量说明](docs/public-stats.md)。
 
+## 对账与历史补报
+
+在 Dashboard 打开「对账中心」，可以查看摘要和事项归档缺口、检查定价盲区，再按批补账。若会话仍保存在本机客户端，可用 [runmark-backfill Skill](skills/runmark-backfill/SKILL.md) 先生成对账报告并试跑，再补报缺失记录。
+
 ## 开发
 
 ```bash

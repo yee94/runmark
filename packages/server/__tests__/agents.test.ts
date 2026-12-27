@@ -75,7 +75,7 @@ describe("Agent API", () => {
     expect(agents.map((a: any) => a.id).sort()).toEqual(builtinAgentIds);
     const memoryAgent = agents.find((a: any) => a.id === "agent-memory-extraction");
     expect(memoryAgent.enabled).toBe(false);
-    expect(memoryAgent.triggers[0].schedule).toBe("session:debounce:5m");
+    expect(memoryAgent.triggers[0].schedule).toBe("session:debounce:15m");
     const matterAgent = agents.find((a: any) => a.id === "agent-matter-archive");
     const workflowAgent = agents.find((a: any) => a.id === "agent-matter-workflow");
     const matterSearchAgent = agents.find((a: any) => a.id === "agent-matter-search");

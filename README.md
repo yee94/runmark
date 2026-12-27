@@ -254,6 +254,10 @@ From Server 0.2.61, deploy the [Cloudflare Worker](packages/public-stats-worker/
 
 A live board publishes exact token totals, estimated costs, model names, hourly activity, and card titles. Set public titles before enabling sync if the original titles contain internal details. Stopping sync leaves the published data in D1. See the [public statistics guide](docs/public-stats.md) for the payload and cleanup steps.
 
+## Reconciliation and history backfill
+
+Open **对账中心** (Reconciliation) in the Dashboard to find sessions missing summaries or matter archives, inspect pricing gaps, and run backfill jobs in batches. To compare session history still stored on a client machine and re-ingest missing records, use the [runmark-backfill Skill](skills/runmark-backfill/SKILL.md). Start with its report and dry run.
+
 ## Development
 
 ```bash

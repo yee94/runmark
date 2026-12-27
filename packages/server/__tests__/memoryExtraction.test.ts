@@ -101,12 +101,13 @@ describe("Memory extraction through Agent and Memory APIs", () => {
     await app.request(configPath, write({ enabled: true }));
     message("new-user", "保留无关注释");
     expect((await run()).status).toBe("success");
-    db.query("UPDATE agents SET system_prompt='agent-tracker-react-tools-v10 old project prompt', label='项目记忆提取' WHERE id=?")
-      .run(MEMORY_EXTRACTION_AGENT_ID);
+    db.query("UPDATE agents SET system_prompt='agent-tracker-react-tools-v10 old project prompt', label='项目记忆提取', triggers=? WHERE id=?")
+      .run(JSON.stringify([{ id: "chat_event", enabled: true, schedule: "session:debounce:5m" }]), MEMORY_EXTRACTION_AGENT_ID);
     seedBuiltinAgentConfig(db);
     const updated = await (await app.request(configPath)).json();
     expect(updated.enabled).toBe(true);
-    expect(updated.system_prompt).toContain("memory-scopes-v5");
+    expect(updated.system_prompt).toContain("memory-scopes-v6");
+    expect(updated.triggers[0].schedule).toBe("session:debounce:15m");
     expect((await run()).status).toBe("success");
     expect(requests).toHaveLength(1);
     expect(await list()).toHaveLength(1);
@@ -485,5 +486,63 @@ describe("Memory extraction through Agent and Memory APIs", () => {
       const detail = await (await app.request(`/v1/memories/${item.id}?session_id=source`)).json();
       expect(detail.sources[0].job_id).toBe(job.id);
     }
+  });
+
+  it("deduplicates named_agent_memories, slims catalog metadata, and blocks global type=project", async () => {
+    const memory = new MemoryService(db);
+    message("seed", "长期约定");
+    memory.create({ session_id: "source", scope: "global" }, { operation_id: "g1", source: { session_id: "source", message_id: "seed", explicit: true }, name: "global-shared", description: "全局共享", type: "user", body: "全局共享正文" });
+    memory.create({ session_id: "source", scope: "project" }, { operation_id: "p1", source: { session_id: "source", message_id: "seed", explicit: true }, name: "proj-shared", description: "项目共享", type: "user", body: "项目共享正文" });
+    db.query("UPDATE messages SET agent_key='opencode/build' WHERE id='seed'").run();
+    memory.create({ session_id: "source", scope: "project", agent_key: "opencode/build" }, { operation_id: "a1", source: { session_id: "source", message_id: "seed", explicit: true }, name: "build-only", description: "build 专属", type: "user", body: "build 专属正文" });
+    await app.request(configPath, write({ enabled: true }));
+    message("new-user", "一个项目级视觉规则");
+    db.query("UPDATE messages SET agent_key='opencode/build' WHERE id='new-user'").run();
+    changes = [{ ...createChange("new-user", "leaked-project"), scope: "global", type: "project" }];
+    expect((await run()).status).toBe("failed");
+    const context = JSON.parse(requests[0].messages[1].content.split("context_package:\n")[1]);
+    expect(context.existing_memories.items.map((item: any) => item.name).sort()).toEqual(["global-shared", "proj-shared"]);
+    expect(context.existing_memories.items[0].created_at).toBeUndefined();
+    expect(context.existing_memories.items[0].project_id).toBeUndefined();
+    expect(context.named_agent_memories).toHaveLength(1);
+    expect(context.named_agent_memories[0].items.map((item: any) => item.name)).toEqual(["build-only"]);
+    expect(context.namespace_budgets.global).toMatchObject({ active: 1, soft_limit: 40, mode: "normal" });
+    expect(context.namespace_budgets.project).toMatchObject({ active: 1, soft_limit: 80, mode: "normal" });
+  });
+
+  it("enforces per-batch auto create cap (2) and namespace soft capacity gate (40 global)", async () => {
+    await app.request(configPath, write({ enabled: true }));
+    message("m-batch", "三条待提取规则");
+    changes = [
+      createChange("m-batch", "rule-one"),
+      createChange("m-batch", "rule-two"),
+      createChange("m-batch", "rule-three"),
+    ];
+    expect((await run()).status).toBe("failed");
+    expect(await list()).toEqual([]);
+    changes = [createChange("m-batch", "rule-one"), createChange("m-batch", "rule-two")];
+    expect((await run()).status).toBe("success");
+    expect(await list()).toHaveLength(2);
+
+    const memory = new MemoryService(db);
+    for (let i = 0; i < 40; i++) {
+      memory.create({ session_id: "source", scope: "global" }, {
+        operation_id: `gcap-${i}`, source: { session_id: "source", message_id: "m-batch", explicit: true },
+        name: `global-cap-${i}`, description: `全局规则 ${i}`, type: "user", body: `全局正文 ${i}`,
+      });
+    }
+    const existingGlobal = (await (await app.request("/v1/memories?scope=global")).json()).items[0];
+    message("m-cap", "请记住另一条全局偏好");
+    changes = [{ ...createChange("m-cap", "global-overflow"), scope: "global", type: "user", body: "超限自动新建" }];
+    expect((await run()).status).toBe("failed");
+    const capContext = JSON.parse(requests.at(-1).messages[1].content.split("context_package:\n")[1]);
+    expect(capContext.namespace_budgets.global).toMatchObject({ active: 40, soft_limit: 40, mode: "merge_only" });
+    changes = [{ action: "update", id: existingGlobal.id, scope: "global", message_id: "m-cap", expected_revision: 1, body: "合并更新后的全局偏好" }];
+    expect((await run()).status).toBe("success");
+    expect((await (await app.request(`/v1/memories/${existingGlobal.id}?scope=global`)).json()).revision).toBe(2);
+    message("m-explicit", "请一定记住这条全局显式规则");
+    changes = [{ ...createChange("m-explicit", "global-explicit-ok"), scope: "global", type: "user", explicit: true, body: "显式突破上限" }];
+    expect((await run()).status).toBe("success");
+    expect((await (await app.request("/v1/memories?scope=global")).json()).items).toHaveLength(41);
   });
 });

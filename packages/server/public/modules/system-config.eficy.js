@@ -1,5 +1,9 @@
 import { component, computed, effect, signal } from 'eficy'
 
+const PanelGlass = globalThis.RunmarkGlass?.PanelGlass || (() => null)
+
+const GlassButton = globalThis.RunmarkGlass?.RunmarkButton || 'button'
+
 const CURSOR_CONFIG_ID = 'cursor-billing'
 
 export function createSystemConfigPage(ctx) {
@@ -55,6 +59,7 @@ export function createSystemConfigPage(ctx) {
   })
   const modelSaving = signal(false)
   const modelDeletingId = signal('')
+  const deleteTarget = signal(null)
   const modelMessage = signal('')
 
   async function loadSystemConfig() {
@@ -260,7 +265,7 @@ export function createSystemConfigPage(ctx) {
   }
 
   async function deleteModel(model) {
-    if (!model || !confirm(`删除模型 ${model.model}？`)) return
+    if (!model || modelDeletingId.value) return
     modelDeletingId.value = model.id
     modelMessage.value = ''
     try {
@@ -270,8 +275,11 @@ export function createSystemConfigPage(ctx) {
         modelMessage.value = data.error || '删除模型失败'
         return
       }
+      deleteTarget.value = null
       modelMessage.value = '模型已删除'
       await loadSystemConfig()
+    } catch {
+      modelMessage.value = '无法确认删除结果，请刷新模型列表后重试。'
     } finally {
       modelDeletingId.value = ''
     }
@@ -359,6 +367,7 @@ export function createSystemConfigPage(ctx) {
     const cursorState = cursor.syncing ? '同步中' : (cursorReady ? '可用' : '待配置')
     return (
       <section className="provider-editor panel-card">
+        <PanelGlass />
         <div className="provider-editor-head">
           <div>
             <div className="agent-editor-kicker">Cursor</div>
@@ -378,19 +387,19 @@ export function createSystemConfigPage(ctx) {
           </div>
           <div className="cursor-config-meta">
             <span className={'provider-config-state' + (cursor.hasCookies ? ' provider-config-state--ok' : '')}>{cursor.hasCookies ? '已配置' : '未配置'}</span>
-            <button
+            <GlassButton
               className="mock-action-btn"
               onClick={() => { cursorDialogOpen.value = true; fetchCursorStatus() }}
             >
               配置账单
-            </button>
+            </GlassButton>
           </div>
         </div>
 
         <div className="model-list-panel">
           <div className="agent-block-head">
             <SectionTitle title="Sync Status" subtitle="Cursor 对账任务状态" />
-            <button className="mock-action-btn mock-action-btn--sm" onClick={() => fetchCursorStatus()}>刷新状态</button>
+            <GlassButton className="mock-action-btn mock-action-btn--sm" onClick={() => fetchCursorStatus()}>刷新状态</GlassButton>
           </div>
           <div className="cursor-status-grid">
             <span><b>{cursor.pendingQueue ?? 0}</b><small>Pending Queue</small></span>
@@ -409,34 +418,34 @@ export function createSystemConfigPage(ctx) {
         <DialogHeader>
           <DialogTitle>新增 Provider</DialogTitle>
           <DialogDescription>
-            当前只开放 OpenAI Compatible 基础配置；保存后会进入系统 Model List，智能体配置页只选择模型。
+            保存后，智能体就可以从模型列表中选择这个模型。
           </DialogDescription>
         </DialogHeader>
 
         <div className="provider-create-dialog">
           <div className="provider-create-note">
             <ConfigIcon type="provider" />
-            <span>Provider 作为底层资源统一维护，不在单个智能体页面暴露密钥和 Base URL。</span>
+            <span>在这里统一维护服务地址和密钥，智能体配置页只显示模型。</span>
           </div>
 
           <div className="provider-modal-form provider-modal-form--two">
             <div className="mock-field">
-              <Label>Provider Name</Label>
-              <Input value={providerDraft.value.name} placeholder="DeepSeek" onInput={(e) => patchProviderDraft({ name: e.target.value })} />
+              <Label htmlFor="system-config-1">Provider Name</Label>
+              <Input id="system-config-1" value={providerDraft.value.name} placeholder="DeepSeek" onInput={(e) => patchProviderDraft({ name: e.target.value })} />
             </div>
             <div className="mock-field">
-              <Label>Type</Label>
-              <select className="mock-select" value={providerDraft.value.type} onChange={(e) => patchProviderDraft({ type: e.target.value })}>
+              <Label htmlFor="system-config-2">Type</Label>
+              <select id="system-config-2" className="mock-select" value={providerDraft.value.type} onChange={(e) => patchProviderDraft({ type: e.target.value })}>
                 <option value="openai">OpenAI Compatible</option>
               </select>
             </div>
             <div className="mock-field provider-modal-form-wide">
-              <Label>Base URL</Label>
-              <Input value={providerDraft.value.base_url} placeholder="https://api.deepseek.com" onInput={(e) => patchProviderDraft({ base_url: e.target.value })} />
+              <Label htmlFor="system-config-3">Base URL</Label>
+              <Input id="system-config-3" value={providerDraft.value.base_url} placeholder="https://api.deepseek.com" onInput={(e) => patchProviderDraft({ base_url: e.target.value })} />
             </div>
             <div className="mock-field provider-modal-form-wide">
-              <Label>API Key</Label>
-              <Input type="password" value={providerDraft.value.api_key} placeholder="ac:..." onInput={(e) => patchProviderDraft({ api_key: e.target.value })} />
+              <Label htmlFor="system-config-4">API Key</Label>
+              <Input id="system-config-4" type="password" value={providerDraft.value.api_key} placeholder="ac:..." onInput={(e) => patchProviderDraft({ api_key: e.target.value })} />
             </div>
           </div>
 
@@ -444,22 +453,22 @@ export function createSystemConfigPage(ctx) {
 
           <div className="provider-modal-form provider-modal-form--two">
             <div className="mock-field">
-              <Label>Default Model</Label>
-              <Input value={providerDraft.value.model} placeholder="deepseek-chat" onInput={(e) => patchProviderDraft({ model: e.target.value })} />
+              <Label htmlFor="system-config-5">Default Model</Label>
+              <Input id="system-config-5" value={providerDraft.value.model} placeholder="deepseek-chat" onInput={(e) => patchProviderDraft({ model: e.target.value })} />
             </div>
             <div className="mock-field">
-              <Label>Alias</Label>
-              <Input value={providerDraft.value.purpose} placeholder="默认总结与归档" onInput={(e) => patchProviderDraft({ purpose: e.target.value })} />
+              <Label htmlFor="system-config-6">Alias</Label>
+              <Input id="system-config-6" value={providerDraft.value.purpose} placeholder="默认总结与归档" onInput={(e) => patchProviderDraft({ purpose: e.target.value })} />
             </div>
           </div>
           {providerMessage.value ? <div className="provider-create-note"><ConfigIcon type="key" /><span>{providerMessage.value}</span></div> : null}
         </div>
 
         <DialogFooter style={{ gap: '8px', flexWrap: 'wrap' }}>
-          <Button variant="outline" onClick={() => testProviderDraft()} disabled={providerTesting.value || providerSaving.value}>{providerTesting.value ? 'Testing…' : 'Test Connection'}</Button>
-          <Button onClick={() => saveProviderDraft()} disabled={providerSaving.value || providerTesting.value}>{providerSaving.value ? '保存中…' : '保存 Provider'}</Button>
+          <GlassButton as={Button} variant="outline" onClick={() => testProviderDraft()} disabled={providerTesting.value || providerSaving.value}>{providerTesting.value ? 'Testing…' : 'Test Connection'}</GlassButton>
+          <GlassButton as={Button} onClick={() => saveProviderDraft()} disabled={providerSaving.value || providerTesting.value}>{providerSaving.value ? '保存中…' : '保存 Provider'}</GlassButton>
           <DialogClose asChild>
-            <Button variant="ghost">关闭</Button>
+            <GlassButton as={Button} variant="ghost">关闭</GlassButton>
           </DialogClose>
         </DialogFooter>
       </DialogContent>
@@ -484,27 +493,27 @@ export function createSystemConfigPage(ctx) {
 
           <div className="provider-modal-form">
             <div className="mock-field">
-              <Label>Provider</Label>
-              <select className="mock-select" value={modelDraft.value.provider_id} onChange={(e) => patchModelDraft({ provider_id: e.target.value })}>
+              <Label htmlFor="system-config-7">Provider</Label>
+              <select id="system-config-7" className="mock-select" value={modelDraft.value.provider_id} onChange={(e) => patchModelDraft({ provider_id: e.target.value })}>
                 {providers.value.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
               </select>
             </div>
             <div className="mock-field">
-              <Label>Model Name</Label>
-              <Input value={modelDraft.value.model} placeholder="gpt-4.1" onInput={(e) => patchModelDraft({ model: e.target.value })} />
+              <Label htmlFor="system-config-8">Model Name</Label>
+              <Input id="system-config-8" value={modelDraft.value.model} placeholder="gpt-4.1" onInput={(e) => patchModelDraft({ model: e.target.value })} />
             </div>
             <div className="mock-field">
-              <Label>用途</Label>
-              <Input value={modelDraft.value.purpose} placeholder="默认总结与归档" onInput={(e) => patchModelDraft({ purpose: e.target.value })} />
+              <Label htmlFor="system-config-9">用途</Label>
+              <Input id="system-config-9" value={modelDraft.value.purpose} placeholder="默认总结与归档" onInput={(e) => patchModelDraft({ purpose: e.target.value })} />
             </div>
           </div>
           {modelMessage.value ? <div className="provider-create-note"><ConfigIcon type="key" /><span>{modelMessage.value}</span></div> : null}
         </div>
 
         <DialogFooter style={{ gap: '8px', flexWrap: 'wrap' }}>
-          <Button onClick={() => saveModelDraft()} disabled={modelSaving.value || !modelDraft.value.provider_id}>{modelSaving.value ? '保存中…' : '保存模型'}</Button>
+          <GlassButton as={Button} onClick={() => saveModelDraft()} disabled={modelSaving.value || !modelDraft.value.provider_id}>{modelSaving.value ? '保存中…' : '保存模型'}</GlassButton>
           <DialogClose asChild>
-            <Button variant="ghost">关闭</Button>
+            <GlassButton as={Button} variant="ghost">关闭</GlassButton>
           </DialogClose>
         </DialogFooter>
       </DialogContent>
@@ -519,18 +528,19 @@ export function createSystemConfigPage(ctx) {
         <div className="mock-page-head">
           <h2 className="mock-title">系统配置</h2>
           <div className="mock-head-actions">
-            <button
+            <GlassButton
               className="mock-action-btn"
               onClick={() => openProviderDialog()}
             >
               新增 Provider
-            </button>
-            <button className="mock-action-btn" onClick={() => loadSystemConfig()}>刷新</button>
+            </GlassButton>
+            <GlassButton className="mock-action-btn" onClick={() => loadSystemConfig()}>刷新</GlassButton>
           </div>
         </div>
 
         <div className="system-config-layout">
           <aside className="provider-list-panel panel-card">
+            <PanelGlass />
             <div className="compact-list-head">
               <span>系统配置</span>
               <small>{providers.value.length + 1}</small>
@@ -543,33 +553,34 @@ export function createSystemConfigPage(ctx) {
 
           {selectedConfigKind.value === 'cursor' ? <CursorConfigPanel /> : (
           <section className="provider-editor panel-card">
+            <PanelGlass />
             <div className="provider-editor-head">
               <div>
                 <div className="agent-editor-kicker">Provider</div>
                 <h3>{provider.name || 'Provider'}</h3>
-                <p>当前只设计 OpenAI 基础配置，后续可以在这里扩展更多 Provider 类型。</p>
+                <p>管理兼容 OpenAI 接口的服务地址、密钥和可用模型。</p>
               </div>
               <span className={'provider-config-state' + (provider.status === 'available' ? ' provider-config-state--ok' : '')}>{provider.statusLabel || provider.status}</span>
             </div>
 
             <div className="system-form-grid">
               <div className="mock-field">
-                <Label>Provider Name</Label>
-                <Input value={providerEditDraft.value.name} placeholder="DeepSeek" onInput={(e) => patchProviderEditDraft({ name: e.target.value })} />
+                <Label htmlFor="system-config-10">Provider Name</Label>
+                <Input id="system-config-10" value={providerEditDraft.value.name} placeholder="DeepSeek" onInput={(e) => patchProviderEditDraft({ name: e.target.value })} />
               </div>
               <div className="mock-field">
-                <Label>Type</Label>
-                <select className="mock-select" value={providerEditDraft.value.type} onChange={(e) => patchProviderEditDraft({ type: e.target.value })}>
+                <Label htmlFor="system-config-11">Type</Label>
+                <select id="system-config-11" className="mock-select" value={providerEditDraft.value.type} onChange={(e) => patchProviderEditDraft({ type: e.target.value })}>
                   <option value="openai">OpenAI Compatible</option>
                 </select>
               </div>
               <div className="mock-field system-form-wide">
-                <Label>Base URL</Label>
-                <Input value={providerEditDraft.value.base_url} placeholder="https://api.deepseek.com" onInput={(e) => patchProviderEditDraft({ base_url: e.target.value })} />
+                <Label htmlFor="system-config-12">Base URL</Label>
+                <Input id="system-config-12" value={providerEditDraft.value.base_url} placeholder="https://api.deepseek.com" onInput={(e) => patchProviderEditDraft({ base_url: e.target.value })} />
               </div>
               <div className="mock-field system-form-wide">
-                <Label>API Key</Label>
-                <Input
+                <Label htmlFor="system-config-13">API Key</Label>
+                <Input id="system-config-13"
                   type="password"
                   value={providerEditDraft.value.api_key}
                   placeholder={provider.keyState === '已配置' ? '已配置，留空则不修改' : '未配置，请输入 API Key'}
@@ -581,9 +592,9 @@ export function createSystemConfigPage(ctx) {
             <div className="system-action-row">
               <span><ConfigIcon type="key" />密钥只在系统配置维护，智能体配置不会直接展示 Provider。</span>
               <div className="mock-head-actions">
-                <button className="mock-action-btn" onClick={() => syncProviderEditDraft()} disabled={providerEditSaving.value || providerEditTesting.value}>重置</button>
-                <button className="mock-action-btn" onClick={() => testProviderEdit()} disabled={providerEditTesting.value || providerEditSaving.value}>{providerEditTesting.value ? '测试中…' : 'Test Connection'}</button>
-                <button className="mock-action-btn mock-action-btn--primary" onClick={() => saveProviderEdit()} disabled={providerEditSaving.value || providerEditTesting.value}>{providerEditSaving.value ? '保存中…' : '保存 Provider'}</button>
+                <GlassButton className="mock-action-btn" onClick={() => syncProviderEditDraft()} disabled={providerEditSaving.value || providerEditTesting.value}>重置</GlassButton>
+                <GlassButton className="mock-action-btn" onClick={() => testProviderEdit()} disabled={providerEditTesting.value || providerEditSaving.value}>{providerEditTesting.value ? '测试中…' : 'Test Connection'}</GlassButton>
+                <GlassButton className="mock-action-btn mock-action-btn--primary" onClick={() => saveProviderEdit()} disabled={providerEditSaving.value || providerEditTesting.value}>{providerEditSaving.value ? '保存中…' : '保存 Provider'}</GlassButton>
               </div>
             </div>
             {providerEditMessage.value ? <div className="provider-create-note"><ConfigIcon type="key" /><span>{providerEditMessage.value}</span></div> : null}
@@ -591,7 +602,7 @@ export function createSystemConfigPage(ctx) {
             <div className="model-list-panel">
               <div className="agent-block-head">
                 <SectionTitle title="Model List" subtitle="智能体页面可选择的模型" />
-                <button className="mock-action-btn mock-action-btn--sm" onClick={() => openModelDialog(provider)}>新增模型</button>
+                <GlassButton className="mock-action-btn mock-action-btn--sm" onClick={() => openModelDialog(provider)}>新增模型</GlassButton>
               </div>
               <div className="model-config-header">
                 <span>模型</span>
@@ -607,9 +618,9 @@ export function createSystemConfigPage(ctx) {
                   <span>{provider.name}</span>
                   <span className={m.enabled ? 'provider-config-state provider-config-state--ok' : 'provider-config-state'}>{m.enabled ? '启用' : '停用'}</span>
                   <span className="model-config-actions">
-                    <button className="mock-action-btn mock-action-btn--sm mock-action-btn--danger" disabled={modelDeletingId.value === m.id} onClick={() => deleteModel(m)}>
+                    <GlassButton className="mock-action-btn mock-action-btn--sm mock-action-btn--danger" disabled={!!modelDeletingId.value} onClick={() => { modelMessage.value = ''; deleteTarget.value = m }}>
                       {modelDeletingId.value === m.id ? '删除中' : '删除'}
-                    </button>
+                    </GlassButton>
                   </span>
                 </div>
               ))}
@@ -621,6 +632,19 @@ export function createSystemConfigPage(ctx) {
         </div>
         <ProviderCreateDialog />
         <ModelCreateDialog />
+        <Dialog open={!!deleteTarget.value} onOpenChange={open => { if (!open && !modelDeletingId.value) deleteTarget.value = null }}>
+          <DialogContent style={{ maxWidth: '420px' }}>
+            <DialogHeader>
+              <DialogTitle>删除模型</DialogTitle>
+              <DialogDescription>确定从模型列表移除「{deleteTarget.value?.model}」吗？</DialogDescription>
+            </DialogHeader>
+            {modelMessage.value ? <p role="alert">{modelMessage.value}</p> : null}
+            <DialogFooter>
+              <GlassButton as={Button} variant="ghost" disabled={!!modelDeletingId.value} onClick={() => { deleteTarget.value = null }}>取消</GlassButton>
+              <GlassButton as={Button} data-danger="" disabled={!!modelDeletingId.value} onClick={() => deleteModel(deleteTarget.value)}>{modelDeletingId.value ? '删除中…' : '确认删除'}</GlassButton>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
       </div>
     )
   })

@@ -21,6 +21,7 @@
 | 事项生成/重新总结/归档 | POST `/v1/matters/resummarize`、`/v1/matters/{id}/resummarize`、`/v1/matters/{id}/archive` |
 | Agent 配置/运行 | GET `/v1/agents`、GET/PUT `/v1/agents/{id}/config`、POST `/v1/agents/{id}/runs` |
 | 任务历史/详情/重试 | GET `/v1/agent-runs`、GET `/v1/agent-runs/{id}`、POST `/v1/agent-runs/{id}/retry` |
+| 对账与历史补账 | GET `/v1/reconcile`、GET `/v1/backfill/status`、POST `/v1/backfill/run`、POST `/v1/backfill/skip`。本机历史会话缺失时使用 [runmark-backfill](../../runmark-backfill/SKILL.md) |
 | Cursor 对账 | GET `/v1/cursor/status`、POST/DELETE `/v1/cursor/cookies`、POST `/v1/cursor/sync` |
 | 系统模型配置 | GET `/v1/system-config`、POST `/providers`、PUT `/providers/{id}`、POST `/providers/test`、POST `/providers/{id}/test`、POST `/models`、DELETE `/models/{id}`（后六项前缀 `/v1/system-config`） |
 | 定价与历史重算 | GET/PUT `/v1/pricing`、POST `/v1/pricing/reprice` |

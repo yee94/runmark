@@ -7,6 +7,7 @@ import { displayCny, withCostCny, withPricingCny, withTotalCostCny } from "../se
 import { DEFAULT_STATS_RANGE, beijingDateExpr, parseModelSort, resolveStatsRange, sessionsTimeClause, turnsTimeClause } from "../services/stats";
 import { forkFieldsForSession } from "../services/fork";
 import { costService } from "../services/cost";
+import { rootUsage, usageReady, usageSource } from "../services/usage-cache";
 import { splitSessionModels } from "../services/ingest";
 import { repriceTurns } from "../services/reprice";
 import { groupDailyModelStats, groupModelStats, type DailyModelStatsRow, type ModelStatsRow } from "../services/model-stats";
@@ -177,33 +178,39 @@ function splitStoredModels(value: string | null | undefined): string[] {
   return splitSessionModels(value);
 }
 
+type SessionActivity = {
+  first_msg: string | null; last_msg: string | null;
+  first_turn: string | null; last_turn: string | null;
+  clients: string;
+};
+
 /** 会话列表/详情序列化：summary 优先 title，duration_ms 为 started_at 至最后活动时间 */
-function serializeSession(db: Database, row: SessionRow) {
+function serializeSession(db: Database, row: SessionRow, activity?: SessionActivity) {
   const rolled = withChildRollup(db, row);
-  const lastMsg = lastMessageStmt(db).get({ $id: rolled.id });
-  const lastTurn = lastTurnStmt(db).get({ $id: rolled.id });
-  const firstMsg = firstMessageStmt(db).get({ $id: rolled.id });
-  const firstTurn = firstTurnStmt(db).get({ $id: rolled.id });
+  const lastMsg = activity ? activity.last_msg : lastMessageStmt(db).get({ $id: rolled.id })?.last_at;
+  const lastTurn = activity ? activity.last_turn : lastTurnStmt(db).get({ $id: rolled.id })?.last_at;
+  const firstMsg = activity ? activity.first_msg : firstMessageStmt(db).get({ $id: rolled.id })?.first_at;
+  const firstTurn = activity ? activity.first_turn : firstTurnStmt(db).get({ $id: rolled.id })?.first_at;
   const models = splitStoredModels(rolled.model as string | null | undefined);
   const lastActivityAt = maxIsoTimestamp(
     rolled.started_at,
     rolled.ended_at,
-    lastMsg?.last_at,
-    lastTurn?.last_at,
+    lastMsg,
+    lastTurn,
   );
-  const firstActivityAt = minIsoTimestamp(firstMsg?.first_at, firstTurn?.first_at) || rolled.started_at;
+  const firstActivityAt = minIsoTimestamp(firstMsg, firstTurn) || rolled.started_at;
   const durationMs = Math.max(
     0,
     new Date(lastActivityAt).getTime() - new Date(firstActivityAt).getTime(),
   );
-  const clients = db.query<{ client_id: string | null }, { $id: string }>(`
+  const clients: (string | null)[] = activity ? JSON.parse(activity.clients) : db.query<{ client_id: string | null }, { $id: string }>(`
     SELECT client_id FROM messages WHERE session_id = $id AND role = 'user'
     UNION SELECT client_id FROM turns WHERE session_id = $id
-  `).all({ $id: rolled.id });
+  `).all({ $id: rolled.id }).map(row => row.client_id);
   return {
     ...rolled,
-    client_ids: clients.flatMap(row => row.client_id ? [row.client_id] : []),
-    has_unknown_client: clients.length === 0 || clients.some(row => row.client_id === null),
+    client_ids: clients.filter(Boolean),
+    has_unknown_client: clients.length === 0 || clients.includes(null),
     ...forkFieldsForSession(db, rolled),
     // model 保持原存储串；models 为展示用拆分结果
     models,
@@ -223,7 +230,11 @@ export function createSessionsRoute(db: Database) {
     const includeImports = c.req.query("include_imports") === "1";
     const q = (c.req.query("q") ?? "").trim();
 
-    let query = "SELECT * FROM sessions WHERE parent_session_id IS NULL";
+    const recent = !q && usageReady(db);
+    let query = recent
+      ? `SELECT sessions.*, u.first_msg, u.last_msg, u.first_turn, u.last_turn, u.clients
+         FROM temp.usage_sessions u CROSS JOIN sessions ON sessions.id = u.session_id WHERE sessions.parent_session_id IS NULL`
+      : "SELECT * FROM sessions WHERE parent_session_id IS NULL";
     const params: {
       $limit: number;
       $offset: number;
@@ -240,7 +251,9 @@ export function createSessionsRoute(db: Database) {
     query += ` AND (${HIDDEN_SESSION_EXCLUDE_SQL})`;
 
     // 空壳会话（无对话内容）默认隐藏；详情页仍可按 id 直达
-    query += ` AND (${EMPTY_SESSION_EXCLUDE_SQL})`;
+    query += recent
+      ? " AND (u.last_msg IS NOT NULL OR u.last_turn IS NOT NULL OR u.tool_calls > 0)"
+      : ` AND (${EMPTY_SESSION_EXCLUDE_SQL})`;
 
     if (user_email) {
       query += " AND user_email = $user_email";
@@ -266,10 +279,16 @@ export function createSessionsRoute(db: Database) {
       )`;
     }
 
-    query += ` ORDER BY ${SESSION_LAST_ACTIVITY_ORDER} DESC LIMIT $limit OFFSET $offset`;
+    query += recent
+      ? " ORDER BY u.last_at DESC, u.started_at, u.session_rowid LIMIT $limit OFFSET $offset"
+      : ` ORDER BY ${SESSION_LAST_ACTIVITY_ORDER} DESC LIMIT $limit OFFSET $offset`;
     const rows = db.query(query).all(params) as SessionRow[];
 
-    return c.json(rows.map((row) => withTotalCostCny(serializeSession(db, row))));
+    return c.json(rows.map((row) => {
+      if (!recent) return withTotalCostCny(serializeSession(db, row));
+      const { first_msg, last_msg, first_turn, last_turn, clients, ...session } = row as SessionRow & SessionActivity;
+      return withTotalCostCny(serializeSession(db, session, { first_msg, last_msg, first_turn, last_turn, clients }));
+    }));
   });
 
   app.get("/v1/sessions/:id", (c) => {
@@ -468,7 +487,7 @@ export function createStatsRoute(db: Database) {
 
     const turnStats = db.query(`
       SELECT
-        COUNT(*) as turn_count,
+        COALESCE(SUM(turn_count), 0) as turn_count,
         COALESCE(SUM(total_tokens), 0) as total,
         COALESCE(SUM(input_tokens), 0) as input,
         COALESCE(SUM(output_tokens), 0) as output,
@@ -476,7 +495,7 @@ export function createStatsRoute(db: Database) {
         COALESCE(SUM(cache_write_tokens), 0) as cache_write,
         COALESCE(SUM(reasoning_tokens), 0) as reasoning,
         COALESCE(SUM(cost_usd), 0) as cost_usd
-      FROM turns
+      FROM ${usageSource(db, { from, to })}
       WHERE ${turnsTimeClause("", { from, to })}
     `).get(params) as {
       turn_count?: number;
@@ -516,7 +535,7 @@ export function createStatsRoute(db: Database) {
 
     const rows = db.query(`
       SELECT model, provider,
-        COUNT(*) as turn_count,
+        SUM(turn_count) as turn_count,
         SUM(input_tokens) as input_tokens,
         SUM(output_tokens) as output_tokens,
         SUM(cache_read_tokens) as cache_read_tokens,
@@ -524,8 +543,8 @@ export function createStatsRoute(db: Database) {
         SUM(reasoning_tokens) as reasoning_tokens,
         SUM(total_tokens) as total_tokens,
         SUM(cost_usd) as total_cost_usd,
-        AVG(duration_ms) as avg_duration_ms
-      FROM turns
+        TOTAL(duration_ms) / SUM(turn_count) as avg_duration_ms
+      FROM ${usageSource(db, { from, to })}
       WHERE ${turnsTimeClause("", { from, to })} AND model != ''
       GROUP BY model, provider
       ORDER BY ${orderBy}
@@ -582,8 +601,7 @@ export function createStatsRoute(db: Database) {
       const date = beijingDateExpr("t.created_at");
       const rows = db.query(`
         SELECT ${date} as date, COALESCE(SUM(t.total_tokens), 0) as total_tokens
-        FROM turns t JOIN sessions s ON s.id = t.session_id
-        WHERE s.parent_session_id IS NULL AND t.created_at >= $from AND t.created_at < $to
+        FROM ${rootUsage(db, { from, to })} AND t.created_at >= $from AND t.created_at < $to
         GROUP BY ${date} ORDER BY date ASC
       `).all({ $from: from, $to: to }) as { date: string; total_tokens: number }[];
       annualActivityCache = { day: dateKey, expiresAt: now + 60_000, rows };
@@ -596,10 +614,11 @@ export function createStatsRoute(db: Database) {
     const params = { $from: from, $to: to };
 
     const beijingDate = beijingDateExpr("t.created_at");
+    const source = rootUsage(db, { from, to });
     const rows = db.query(`
       SELECT ${beijingDate} as date,
         COUNT(DISTINCT t.session_id) as session_count,
-        COUNT(*) as turn_count,
+        SUM(t.turn_count) as turn_count,
         COALESCE(SUM(t.input_tokens), 0) as input_tokens,
         COALESCE(SUM(t.cache_read_tokens), 0) as cache_read_tokens,
         COALESCE(SUM(t.cache_write_tokens), 0) as cache_write_tokens,
@@ -607,9 +626,7 @@ export function createStatsRoute(db: Database) {
         COALESCE(SUM(t.reasoning_tokens), 0) as reasoning_tokens,
         COALESCE(SUM(t.total_tokens), 0) as total_tokens,
         COALESCE(SUM(t.cost_usd), 0) as total_cost_usd
-      FROM turns t
-      JOIN sessions s ON s.id = t.session_id
-      WHERE s.parent_session_id IS NULL AND ${turnsTimeClause("t", { from, to })}
+      FROM ${source} AND ${turnsTimeClause("t", { from, to })}
       GROUP BY ${beijingDate}
       ORDER BY date ASC
     `).all(params) as { date: string; total_cost_usd?: number }[];
@@ -618,12 +635,10 @@ export function createStatsRoute(db: Database) {
       SELECT ${beijingDate} as date,
         t.provider,
         t.model,
-        COUNT(*) as turn_count,
+        SUM(t.turn_count) as turn_count,
         COALESCE(SUM(t.total_tokens), 0) as total_tokens,
         COALESCE(SUM(t.cost_usd), 0) as total_cost_usd
-      FROM turns t
-      JOIN sessions s ON s.id = t.session_id
-      WHERE s.parent_session_id IS NULL AND ${turnsTimeClause("t", { from, to })}
+      FROM ${source} AND ${turnsTimeClause("t", { from, to })}
       GROUP BY ${beijingDate}, t.provider, t.model
       ORDER BY date ASC, total_cost_usd DESC
     `).all(params) as DailyModelStatsRow[];

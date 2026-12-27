@@ -1,6 +1,11 @@
 import { component } from 'eficy'
 
+const PanelGlass = globalThis.RunmarkGlass?.PanelGlass || (() => null)
+
+const GlassButton = globalThis.RunmarkGlass?.RunmarkButton || 'button'
+
 export function createSummaryPanels(ctx) {
+  const RollingValue = ctx.RollingValue || (({ value }) => <span>{value}</span>)
   const {
     summary, summaryEfficiency, dailyChart, dailyModelLegend, hoveredDailyRow, dailyChartMetric, topAgents, topAgentMax, topModels, topModelMax, topCostSessions,
     statsRange, modelSort, activeTab,
@@ -10,39 +15,51 @@ export function createSummaryPanels(ctx) {
     SectionTitle, EmptyState,
   } = ctx
 
-  // ─── 总览：Token 组成 ───
+  const hoveredTokenKey = ctx.hoveredTokenKey || { value: null }
+
+  // ─── 总览：Token 组成（支持进度条与图例双向联动高亮） ───
   const TokenBreakdownPanel = component(() => {
     const tokens = summary.value?.tokens
     const total = tokens?.total || 0
     if (!total) return <EmptyState message="暂无 Token 数据" />
+    const activeKey = hoveredTokenKey.value
     return (
       <>
-        <div className="token-stack-bar">
+        <div className="token-stack-bar" onMouseLeave={() => { hoveredTokenKey.value = null }}>
           {TOKEN_SEGMENTS.map((seg) => {
             const val = tokens?.[seg.key] || 0
             if (!val) return null
+            const isDim = activeKey && activeKey !== seg.key
+            const isActive = activeKey === seg.key
             return (
               <div
                 key={seg.key}
-                className="token-stack-seg"
+                className={'token-stack-seg' + (isActive ? ' token-stack-seg--active' : '') + (isDim ? ' token-stack-seg--dim' : '')}
                 style={{ width: formatPct(pctPart(val, total)), background: seg.color }}
                 title={seg.label + ' ' + formatTokens(val)}
+                onMouseEnter={() => { hoveredTokenKey.value = seg.key }}
               />
             )
           })}
         </div>
-        <div className="token-legend">
+        <div className="token-legend" onMouseLeave={() => { hoveredTokenKey.value = null }}>
           {TOKEN_SEGMENTS.map((seg) => {
             const val = tokens?.[seg.key] || 0
             if (!val) return null
+            const isDim = activeKey && activeKey !== seg.key
+            const isActive = activeKey === seg.key
             return (
-              <div key={seg.key} className="token-legend-row">
+              <div
+                key={seg.key}
+                className={'token-legend-row' + (isActive ? ' token-legend-row--active' : '') + (isDim ? ' token-legend-row--dim' : '')}
+                onMouseEnter={() => { hoveredTokenKey.value = seg.key }}
+              >
                 <span className="token-legend-label">
                   <span className="token-legend-dot" style={{ background: seg.color }} />
                   {seg.label}
                 </span>
                 <span className="token-legend-val">
-                  {formatTokens(val)} · {formatPct(pctPart(val, total))}
+                  <RollingValue value={formatTokens(val)} /> · <RollingValue value={formatPct(pctPart(val, total))} />
                 </span>
               </div>
             )
@@ -60,22 +77,22 @@ export function createSummaryPanels(ctx) {
       <div className="metric-grid">
         <div className="metric-cell">
           <div className="metric-cell-label">每 Turn Token</div>
-          <div className="metric-cell-val digits">{formatTokens(eff.avgTokensPerTurn)}</div>
+          <div className="metric-cell-val digits"><RollingValue value={formatTokens(eff.avgTokensPerTurn)} /></div>
           <div className="metric-cell-sub">平均单次 LLM 调用</div>
         </div>
         <div className="metric-cell">
           <div className="metric-cell-label">每会话费用</div>
-          <div className="metric-cell-val digits">{formatCost(eff.avgCostPerSession)}</div>
+          <div className="metric-cell-val digits"><RollingValue value={formatCost(eff.avgCostPerSession)} /></div>
           <div className="metric-cell-sub">Session 均值</div>
         </div>
         <div className="metric-cell">
           <div className="metric-cell-label">每 Turn 费用</div>
-          <div className="metric-cell-val digits">{formatCost(eff.avgCostPerTurn)}</div>
+          <div className="metric-cell-val digits"><RollingValue value={formatCost(eff.avgCostPerTurn)} /></div>
           <div className="metric-cell-sub">LLM 调用均值</div>
         </div>
         <div className="metric-cell">
           <div className="metric-cell-label">缓存命中率</div>
-          <div className="metric-cell-val digits">{formatPct(eff.cacheHitRatio)}</div>
+          <div className="metric-cell-val digits"><RollingValue value={formatPct(eff.cacheHitRatio)} /></div>
           <div className="metric-cell-sub">Cache读 / (Input + Cache读)</div>
         </div>
       </div>
@@ -93,7 +110,7 @@ export function createSummaryPanels(ctx) {
     const chartMax = byCost ? chart.maxCost : chart.maxTokens
     const modelVal = (m) => byCost ? (m.total_cost_cny || 0) : (m.total_tokens || 0)
     const rowTotal = (row) => byCost ? (row.total_cost_cny || 0) : (row.total_tokens || 0)
-    const plotH = 144
+    const plotH = 104
     // 全部范围可达数百天：收窄柱间距并只保留每月 1 日的横轴标签，避免柱宽被 gap 挤成 0。
     const dense = chart.rows.length > 60
     return (
@@ -114,7 +131,7 @@ export function createSummaryPanels(ctx) {
             return (
               <div
                 key={row.date || i}
-                className="bar-chart-col"
+                className={'bar-chart-col' + (hovered && !isHovered ? ' bar-chart-col--dim' : '') + (isHovered ? ' bar-chart-col--active' : '')}
                 style={{ position: 'relative' }}
                 onMouseEnter={() => { hoveredDailyRow.value = row }}
                 onMouseLeave={() => { hoveredDailyRow.value = null }}
@@ -132,7 +149,7 @@ export function createSummaryPanels(ctx) {
                       <div
                         key={lbl + '-' + mi}
                         className="bar-chart-seg"
-                        style={{ height: Math.max(segPct, 1) + '%', background: colorForModel(lbl), opacity: 0.85 }}
+                        style={{ height: Math.max(segPct, 1) + '%', background: colorForModel(lbl), opacity: 0.92 }}
                       />
                     )
                   })}
@@ -205,14 +222,14 @@ export function createSummaryPanels(ctx) {
                   <span className="badge badge-agent">{label}</span>
                 )}
               </span>
-              <span className="hbar-val">{formatCost(row.total_cost_cny)} · {formatTokens(row.total_tokens)}</span>
+              <span className="hbar-val"><RollingValue value={formatCost(row.total_cost_cny)} /> · <RollingValue value={formatTokens(row.total_tokens)} /></span>
             </div>
             <div className="hbar-track">
               <div
                 className="hbar-fill"
                 style={{
                   width: formatPct(max ? (row.total_cost_cny || 0) / max : 0),
-                  background: 'linear-gradient(90deg, rgba(74,222,128,0.5), var(--brand-green))',
+                  background: 'linear-gradient(90deg, #138e85, var(--brand-green))',
                 }}
               />
             </div>
@@ -239,14 +256,14 @@ export function createSummaryPanels(ctx) {
                   <img src={resolveModelIconUrl(row.model, row.provider)} alt="" style={{ width: 18, height: 18, borderRadius: 3, objectFit: 'contain', flexShrink: 0 }} onError={(e) => { e.target.src = '/model-icons/unknown.svg' }} />
                   {row.model || '—'}
                 </span>
-                <span className="hbar-val">{formatCost(val)}</span>
+                <span className="hbar-val"><RollingValue value={formatCost(val)} /></span>
               </div>
               <div className="hbar-track">
                 <div
                   className="hbar-fill"
                   style={{
                     width: formatPct(max ? val / max : 0),
-                    background: 'linear-gradient(90deg, rgba(59,158,255,0.45), var(--brand-blue))',
+                    background: colorForModel(row.model),
                   }}
                 />
               </div>
@@ -262,7 +279,7 @@ export function createSummaryPanels(ctx) {
     const rows = topCostSessions.value
     if (!rows.length) return <EmptyState message="暂无会话数据" />
     return (
-      <>
+      <div className="table-viewport">
         <div className="session-header session-header--compact">
           <div className="session-summary-col">Summary</div>
           <div className="session-agent-col">Agent</div>
@@ -297,7 +314,7 @@ export function createSummaryPanels(ctx) {
             )
           })}
         </div>
-      </>
+      </div>
     )
   })
 
@@ -344,26 +361,26 @@ export function createSummaryPage(ctx) {
             {lastRefreshed.value
               ? <span className="digits" style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>{'更新于 ' + formatRelativeTime(lastRefreshed.value)}</span>
               : null}
-            <button
+            <GlassButton
               className="btn-ghost-sm"
               onClick={() => { cursorDialogOpen.value = true; fetchCursorStatus() }}
               title="配置 Cursor Session Token（可选）"
               style={cursorStatus.value && !cursorStatus.value.hasCookies ? { borderColor: 'rgba(251,191,36,0.45)', color: 'rgb(251,191,36)' } : undefined}
             >
               Cursor 账单
-            </button>
-            <button
+            </GlassButton>
+            <GlassButton
               className="btn-circle"
               onClick={() => fetchData(true)}
               disabled={refreshing.value}
               title="手动刷新"
             >
               <RefreshIcon />
-            </button>
+            </GlassButton>
             {!isPublicDashboard.value ? (
-              <button className="btn-ghost-sm" onClick={() => logout()} title="退出登录">
+              <GlassButton className="btn-ghost-sm" onClick={() => logout()} title="退出登录">
                 退出
-              </button>
+              </GlassButton>
             ) : null}
           </div>
         </header>
@@ -383,15 +400,15 @@ export function createSummaryPage(ctx) {
             <div className="fade-up fade-up-d2">
               <StatsToolbar />
             <div className="kpi-row">
-              <KpiCard label="Sessions" value={kpiSessions} variant="blue" icon={<SessionsIcon />} />
+              <KpiCard label="Sessions" value={kpiSessions} variant="purple" icon={<SessionsIcon />} />
               <KpiCard label="Turns" value={kpiTurns} variant="green" icon={<TurnsIcon />} />
               <KpiCard
                 label="Total Tokens"
                 value={kpiTokens}
-                variant="orange"
+                variant="blue"
                 icon={<TokensIcon />}
               />
-              <KpiCard label="Total Cost" value={kpiCost} variant="purple" icon={<CostIcon />} />
+              <KpiCard label="Total Cost" value={kpiCost} variant="orange" icon={<CostIcon />} />
             </div>
             </div>
             ) : null}
@@ -401,26 +418,31 @@ export function createSummaryPage(ctx) {
               <div className="summary-stack fade-up fade-up-d3">
                 <div className="content-grid">
                   <div className="panel-card">
+                    <PanelGlass />
                     <SectionTitle title="Token 组成" subtitle="五类 Token 占比分布" />
                     <TokenBreakdownPanel />
                   </div>
                   <div className="panel-card">
+                    <PanelGlass />
                     <SectionTitle title="效率指标" subtitle="均值与缓存利用" />
                     <EfficiencyPanel />
                   </div>
                 </div>
 
                 <div className="panel-card panel-card--chart">
+                  <PanelGlass />
                   <SectionTitle title="每日趋势" subtitle="按日模型用量（叠加柱）" />
                   <DailyTrendPanel />
                 </div>
 
                 <div className="content-grid">
                   <div className="panel-card">
+                    <PanelGlass />
                     <SectionTitle title="Agent 分布" subtitle="按 Agent 聚合费用" />
                     <AgentBreakdownPanel />
                   </div>
                   <div className="panel-card">
+                    <PanelGlass />
                     <div className="flex items-center justify-between" style={{ marginBottom: '14px' }}>
                       <SectionTitle title="Top 模型" subtitle="费用 Top 5" />
                       <span className="panel-link" onClick={() => navigate('models')}>查看全部 →</span>
@@ -430,6 +452,7 @@ export function createSummaryPage(ctx) {
                 </div>
 
                 <div className="session-table-panel session-table-panel--bleed panel-card">
+                  <PanelGlass />
                   <div className="session-table-head">
                     <SectionTitle title="高消耗会话" subtitle="最近会话费用 Top 5" />
                     <span className="panel-link" onClick={() => navigate('sessions')}>查看全部 →</span>

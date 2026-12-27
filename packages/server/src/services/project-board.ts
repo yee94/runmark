@@ -4,6 +4,7 @@ import { displayCny } from "./currency";
 import { groupModelSources } from "./model-stats";
 import { beijingDateStart, beijingParts, resolveStatsRange, turnsTimeClause } from "./stats";
 import { normalizeRepositoryRemote } from "./repository";
+import { usageReady, usageSource } from "./usage-cache";
 
 export const UNASSIGNED_PROJECT = "unassigned";
 export const workflowStages = ["doing", "review", "blocked", "done"] as const;
@@ -82,24 +83,19 @@ export function supportsAutomaticStage(stage: Stage, previous: StoredStage | und
   return true;
 }
 
-const projectSessions = `
+const cachedSessions = "(SELECT session_id AS id, parent_session_id, repo_url FROM temp.usage_sessions)";
+const projectSessions = (project: Project, sessions: string) => `
   WITH RECURSIVE project_sessions(id) AS (
-    SELECT s.id FROM sessions s
-    WHERE (s.parent_session_id IS NULL OR NOT EXISTS (SELECT 1 FROM sessions p WHERE p.id = s.parent_session_id))
-      AND EXISTS (SELECT 1 FROM json_each($aliases) a WHERE a.value = s.repo_url) != $unassigned
+    SELECT s.id FROM ${sessions} s
+    WHERE (s.parent_session_id IS NULL OR NOT EXISTS (SELECT 1 FROM ${sessions} p WHERE p.id = s.parent_session_id))
+      AND ${project.id === UNASSIGNED_PROJECT
+        ? "(s.repo_url IS NULL OR s.repo_url NOT IN (SELECT value FROM json_each($aliases)))"
+        : "s.repo_url IN (SELECT value FROM json_each($aliases))"}
     UNION
-    SELECT s.id FROM sessions s JOIN project_sessions p ON s.parent_session_id = p.id
-    WHERE $strictRepository = 0 OR EXISTS (SELECT 1 FROM json_each($aliases) a WHERE a.value = s.repo_url)
+    SELECT s.id FROM ${sessions} s JOIN project_sessions p ON s.parent_session_id = p.id
+    ${project.strictRepository ? "WHERE s.repo_url IN (SELECT value FROM json_each($aliases))" : ""}
   )
 `;
-
-function projectParams(project: Project) {
-  return {
-    $aliases: JSON.stringify(project.aliases),
-    $unassigned: Number(project.id === UNASSIGNED_PROJECT),
-    $strictRepository: Number(project.strictRepository === true),
-  };
-}
 
 function stateFields(state: State) {
   return { project_id: state.project_id, stage: state.stage, locked: Boolean(state.locked), public_title: state.public_title };
@@ -114,10 +110,11 @@ export class ProjectBoard {
 
   projects(): Project[] {
     const projects = new Map<string, Project>();
+    const sessions = usageReady(this.db) ? cachedSessions : "sessions";
     const unassigned = { id: UNASSIGNED_PROJECT, name: "未归类", repo: null, aliases: [] as string[] };
     const remotes = this.db.query<{ repo_url: string }, []>(
-      `SELECT DISTINCT s.repo_url FROM sessions s WHERE s.repo_url IS NOT NULL
-        AND (s.parent_session_id IS NULL OR NOT EXISTS (SELECT 1 FROM sessions p WHERE p.id = s.parent_session_id))`,
+      `SELECT DISTINCT s.repo_url FROM ${sessions} s WHERE s.repo_url IS NOT NULL
+        AND (s.parent_session_id IS NULL OR NOT EXISTS (SELECT 1 FROM ${sessions} p WHERE p.id = s.parent_session_id))`,
     ).all();
     for (const { repo_url } of remotes) {
       const repo = repositoryIdentity(repo_url);
@@ -202,6 +199,8 @@ export class ProjectBoard {
     const tenMinAgo = new Date(now.getTime() - 10 * 60_000).toISOString();
     const nowIso = now.toISOString();
     const allProjects = new Map(this.projects().map((p) => [p.id, p]));
+    const cached = usageReady(this.db);
+    const lastTurn = cached ? "t.last_created_at" : "t.created_at";
     const rows = this.generatedBoards(false);
     const sharesCountQuery = this.db.query<{ count: number }, [string, string]>(
       "SELECT COUNT(*) AS count FROM project_board_shares WHERE project_id = ? AND expires_at > ?",
@@ -222,7 +221,7 @@ export class ProjectBoard {
       let activeSessions = 0;
       let lastActivityAt: string | null = null;
       if (proj) {
-        const baseParams = projectParams(proj);
+        const baseParams = { $aliases: JSON.stringify(proj.aliases) };
         const stat = this.db.query<{
           today_tokens: number;
           today_usd: number;
@@ -231,15 +230,15 @@ export class ProjectBoard {
           active_sessions: number;
           last_activity_at: string | null;
         }, typeof baseParams & { $todayStart: string; $tenMinAgo: string }>(`
-          ${projectSessions}
+          ${projectSessions(proj, cached ? cachedSessions : "sessions")}
           SELECT
             COALESCE(SUM(CASE WHEN t.created_at >= $todayStart THEN t.total_tokens ELSE 0 END), 0) AS today_tokens,
             COALESCE(SUM(CASE WHEN t.created_at >= $todayStart THEN t.cost_usd ELSE 0 END), 0) AS today_usd,
             COALESCE(SUM(t.total_tokens), 0) AS total_tokens,
             COALESCE(SUM(t.cost_usd), 0) AS total_usd,
-            COUNT(DISTINCT CASE WHEN t.created_at >= $tenMinAgo THEN t.session_id END) AS active_sessions,
-            MAX(t.created_at) AS last_activity_at
-          FROM turns t JOIN project_sessions p ON p.id = t.session_id
+            COUNT(DISTINCT CASE WHEN ${lastTurn} >= $tenMinAgo THEN t.session_id END) AS active_sessions,
+            MAX(${lastTurn}) AS last_activity_at
+          FROM ${cached ? "temp.usage_hours" : "turns"} t JOIN project_sessions p ON p.id = t.session_id
         `).get({ ...baseParams, $todayStart: todayStart, $tenMinAgo: tenMinAgo });
         if (stat) {
           todayTokens = stat.today_tokens;
@@ -401,21 +400,32 @@ export class ProjectBoard {
       ? { from: beijingDateStart(year, month, day - 1).toISOString(), to: new Date(beijingDateStart(year, month, day).getTime() - 1).toISOString() }
       : range === "30d"
         ? { from: new Date(now.getTime() - 30 * 86_400_000).toISOString(), to: now.toISOString() }
-        : resolveStatsRange(range);
+        : resolveStatsRange(range, {}, now);
   }
 
   metricsSnapshot(project: Project, range: string, now = new Date(), allCards = this.cards(project.id)) {
-    const { year, month, day } = beijingParts(now);
-    const todayStart = beijingDateStart(year, month, day).toISOString();
+    return this.metricsForRanges(project, [range], now, allCards).get(range)!;
+  }
+
+  /** 一轮发布的五个时间范围共用项目归属、累计值、实时速率和热力图。 */
+  metricsForRanges(project: Project, ranges: readonly string[], now: Date, allCards = this.cards(project.id)) {
+    const { ids } = this.db.query<{ ids: string }, { $aliases: string }>(`
+      ${projectSessions(project, usageReady(this.db) ? cachedSessions : "sessions")} SELECT json_group_array(id) AS ids FROM project_sessions
+    `).get({ $aliases: JSON.stringify(project.aliases) })!;
+    const shared = this.sharedMetrics(ids, now, allCards);
+    return new Map(ranges.map(range => [range, { ...this.rangeMetrics(ids, range, now), ...shared }]));
+  }
+
+  private rangeMetrics(ids: string, range: string, now: Date) {
     const bounds = this.snapshotBounds(range, now);
-    const params = { ...projectParams(project), $from: bounds.from, $to: bounds.to };
+    const params = { $ids: ids, $from: bounds.from, $to: bounds.to };
+    const source = usageSource(this.db, bounds);
     const bucketFormat = range === "today" || range === "yesterday" ? "%Y-%m-%d %H:00" : "%Y-%m-%d";
     const buckets = this.db.query<{ bucket: string; tokens: number; usd: number; turns: number }, typeof params>(`
-      ${projectSessions}
       SELECT STRFTIME('${bucketFormat}', t.created_at, '+8 hours') AS bucket,
-        COALESCE(SUM(t.total_tokens), 0) AS tokens, COALESCE(SUM(t.cost_usd), 0) AS usd, COUNT(*) AS turns
-      FROM turns t JOIN project_sessions p ON p.id = t.session_id
-      WHERE ${turnsTimeClause("t", bounds)} GROUP BY bucket ORDER BY bucket
+        COALESCE(SUM(t.total_tokens), 0) AS tokens, COALESCE(SUM(t.cost_usd), 0) AS usd, SUM(t.turn_count) AS turns
+      FROM ${source} t WHERE t.session_id IN (SELECT value FROM json_each($ids))
+        AND ${turnsTimeClause("t", bounds)} GROUP BY bucket ORDER BY bucket
     `).all(params);
     const totals = buckets.reduce((total, day) => ({
       tokens: total.tokens + day.tokens, usd: total.usd + day.usd, turns: total.turns + day.turns,
@@ -433,7 +443,28 @@ export class ProjectBoard {
       trend.push(lookup.get(bucket) ?? { bucket, tokens: 0, usd: 0, turns: 0 });
     }
 
-    const baseParams = projectParams(project);
+    const modelSources = this.db.query<{ model: string; provider: string; tokens: number; usd: number; turns: number }, typeof params>(`
+      SELECT t.model, t.provider, COALESCE(SUM(t.total_tokens), 0) AS tokens, COALESCE(SUM(t.cost_usd), 0) AS usd, SUM(t.turn_count) AS turns
+      FROM ${source} t WHERE t.session_id IN (SELECT value FROM json_each($ids))
+        AND ${turnsTimeClause("t", bounds)} AND t.model != ''
+      GROUP BY t.model, t.provider
+    `).all(params);
+    const models = groupModelSources(modelSources).map(({ model, sources }) => {
+      const totals = { tokens: 0, usd: 0, turns: 0 };
+      for (const row of sources) {
+        totals.tokens += row.tokens;
+        totals.usd += row.usd;
+        totals.turns += row.turns;
+      }
+      return { model, ...totals, cny: displayCny(totals.usd) };
+    }).sort((a, b) => b.tokens - a.tokens || a.model.localeCompare(b.model)).slice(0, 8);
+    return { stats: { ...totals, cny: displayCny(totals.usd), trend, trend_limited: start > first }, models };
+  }
+
+  private sharedMetrics(ids: string, now: Date, allCards: Card[]) {
+    const { year, month, day } = beijingParts(now);
+    const todayStart = beijingDateStart(year, month, day).toISOString();
+    const baseParams = { $ids: ids };
     const tenMinAgo = new Date(now.getTime() - 10 * 60_000).toISOString();
     const oneHourAgo = new Date(now.getTime() - 60 * 60_000).toISOString();
     const liveRow = this.db.query<{
@@ -444,19 +475,21 @@ export class ProjectBoard {
       today_tokens: number;
       today_usd: number;
     }, typeof baseParams & { $tenMinAgo: string; $oneHourAgo: string; $todayStart: string }>(`
-      ${projectSessions}
       SELECT
-        (SELECT COUNT(DISTINCT t.session_id) FROM turns t JOIN project_sessions p ON p.id = t.session_id WHERE t.created_at >= $tenMinAgo) AS active_sessions,
-        (SELECT COUNT(DISTINCT t.session_id) FROM turns t JOIN project_sessions p ON p.id = t.session_id WHERE t.created_at >= $todayStart) AS today_sessions,
-        (SELECT COALESCE(SUM(t.total_tokens), 0) FROM turns t JOIN project_sessions p ON p.id = t.session_id WHERE t.created_at >= $oneHourAgo) AS recent_hour_tokens,
-        (SELECT COALESCE(SUM(t.cost_usd), 0) FROM turns t JOIN project_sessions p ON p.id = t.session_id WHERE t.created_at >= $oneHourAgo) AS recent_hour_usd,
-        (SELECT COALESCE(SUM(t.total_tokens), 0) FROM turns t JOIN project_sessions p ON p.id = t.session_id WHERE t.created_at >= $todayStart) AS today_tokens,
-        (SELECT COALESCE(SUM(t.cost_usd), 0) FROM turns t JOIN project_sessions p ON p.id = t.session_id WHERE t.created_at >= $todayStart) AS today_usd
+        COUNT(DISTINCT session_id) FILTER (WHERE created_at >= $tenMinAgo) AS active_sessions,
+        COUNT(DISTINCT session_id) FILTER (WHERE created_at >= $todayStart) AS today_sessions,
+        COALESCE(SUM(total_tokens) FILTER (WHERE created_at >= $oneHourAgo), 0) AS recent_hour_tokens,
+        COALESCE(SUM(cost_usd) FILTER (WHERE created_at >= $oneHourAgo), 0) AS recent_hour_usd,
+        COALESCE(SUM(total_tokens) FILTER (WHERE created_at >= $todayStart), 0) AS today_tokens,
+        COALESCE(SUM(cost_usd) FILTER (WHERE created_at >= $todayStart), 0) AS today_usd
+      FROM turns INDEXED BY idx_turns_created_at
+      WHERE created_at >= MIN($oneHourAgo, $todayStart) AND session_id IN (SELECT value FROM json_each($ids))
     `).get({ ...baseParams, $tenMinAgo: tenMinAgo, $oneHourAgo: oneHourAgo, $todayStart: todayStart })!;
     const elapsedTodayMin = Math.max(1, (now.getTime() - Date.parse(todayStart)) / 60_000);
     const perMinTokens = liveRow.recent_hour_tokens > 0 ? liveRow.recent_hour_tokens / 60 : liveRow.today_tokens / elapsedTodayMin;
     const perMinUsd = liveRow.recent_hour_usd > 0 ? liveRow.recent_hour_usd / 60 : liveRow.today_usd / elapsedTodayMin;
 
+    const source = usageSource(this.db);
     const cumRow = this.db.query<{
       tokens: number;
       usd: number;
@@ -466,32 +499,29 @@ export class ProjectBoard {
       models_count: number;
       first_at: string | null;
     }, typeof baseParams>(`
-      ${projectSessions}
       SELECT
         COALESCE(SUM(t.total_tokens), 0) AS tokens,
         COALESCE(SUM(t.cost_usd), 0) AS usd,
-        COUNT(*) AS turns,
+        COALESCE(SUM(t.turn_count), 0) AS turns,
         COUNT(DISTINCT t.session_id) AS sessions,
         COUNT(DISTINCT DATE(t.created_at, '+8 hours')) AS active_days,
         COUNT(DISTINCT CASE WHEN t.model != '' THEN t.model END) AS models_count,
         MIN(t.created_at) AS first_at
-      FROM turns t JOIN project_sessions p ON p.id = t.session_id
+      FROM ${source} t WHERE t.session_id IN (SELECT value FROM json_each($ids))
     `).get(baseParams)!;
     const toolRow = this.db.query<{ tool_calls: number; additions: number; deletions: number }, typeof baseParams>(`
-      ${projectSessions}
-      SELECT COUNT(*) AS tool_calls, COALESCE(SUM(tc.additions), 0) AS additions, COALESCE(SUM(tc.deletions), 0) AS deletions
-      FROM tool_calls tc JOIN project_sessions p ON p.id = tc.session_id
+      SELECT COALESCE(SUM(tool_calls), 0) AS tool_calls, COALESCE(SUM(additions), 0) AS additions, COALESCE(SUM(deletions), 0) AS deletions
+      FROM ${usageReady(this.db) ? "temp.usage_sessions" : "(SELECT session_id, 1 AS tool_calls, additions, deletions FROM tool_calls)"}
+      WHERE session_id IN (SELECT value FROM json_each($ids))
     `).get(baseParams)!;
 
     const heatFrom = beijingDateStart(year, month, day - 41).toISOString();
     const heatRows = this.db.query<{ day: string; hour: number; tokens: number; turns: number }, typeof baseParams & { $heatFrom: string }>(`
-      ${projectSessions}
       SELECT DATE(t.created_at, '+8 hours') AS day,
         CAST(STRFTIME('%H', t.created_at, '+8 hours') AS INTEGER) AS hour,
         COALESCE(SUM(t.total_tokens), 0) AS tokens,
-        COUNT(*) AS turns
-      FROM turns t JOIN project_sessions p ON p.id = t.session_id
-      WHERE t.created_at >= $heatFrom
+        SUM(t.turn_count) AS turns
+      FROM ${source} t WHERE t.session_id IN (SELECT value FROM json_each($ids)) AND t.created_at >= $heatFrom
       GROUP BY day, hour ORDER BY day, hour
     `).all({ ...baseParams, $heatFrom: heatFrom });
     const heatMap = new Map<string, { date: string; tokens: number; turns: number; hours: number[] }>();
@@ -508,29 +538,11 @@ export class ProjectBoard {
     }
     const heatmap = [...heatMap.values()];
 
-    const modelSources = this.db.query<{ model: string; provider: string; tokens: number; usd: number; turns: number }, typeof params>(`
-      ${projectSessions}
-      SELECT t.model, t.provider, COALESCE(SUM(t.total_tokens), 0) AS tokens, COALESCE(SUM(t.cost_usd), 0) AS usd, COUNT(*) AS turns
-      FROM turns t JOIN project_sessions p ON p.id = t.session_id
-      WHERE ${turnsTimeClause("t", bounds)} AND t.model != ''
-      GROUP BY t.model, t.provider
-    `).all(params);
-    const modelRows = groupModelSources(modelSources).map(({ model, sources }) => {
-      const totals = { tokens: 0, usd: 0, turns: 0 };
-      for (const row of sources) {
-        totals.tokens += row.tokens;
-        totals.usd += row.usd;
-        totals.turns += row.turns;
-      }
-      return { model, ...totals, cny: displayCny(totals.usd) };
-    }).sort((a, b) => b.tokens - a.tokens || a.model.localeCompare(b.model)).slice(0, 8);
-
     const doneCount = allCards.filter((c) => c.stage === "done").length;
     const firstDay = cumRow.first_at ? new Date(Date.parse(cumRow.first_at) + 8 * 3_600_000).toISOString().slice(0, 10) : null;
     const spanDays = firstDay ? Math.max(1, Math.floor((beijingDateStart(year, month, day).getTime() - Date.parse(`${firstDay}T00:00:00+08:00`)) / 86_400_000) + 1) : 0;
 
     return {
-      stats: { ...totals, cny: displayCny(totals.usd), trend, trend_limited: start > first },
       live: {
         active_sessions: liveRow.active_sessions,
         today_sessions: liveRow.today_sessions,
@@ -556,7 +568,6 @@ export class ProjectBoard {
         total_matters: allCards.length,
       },
       heatmap,
-      models: modelRows,
     };
   }
 

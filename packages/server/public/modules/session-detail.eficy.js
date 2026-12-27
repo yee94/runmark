@@ -1,6 +1,10 @@
 import { component, computed, effect, signal } from 'eficy'
 import { marked } from 'marked'
 
+const PanelGlass = globalThis.RunmarkGlass?.PanelGlass || (() => null)
+
+const GlassButton = globalThis.RunmarkGlass?.RunmarkButton || 'button'
+
 marked.setOptions({ gfm: true, breaks: false })
 
 const SESSION_SUMMARY_STATUS = Object.freeze({
@@ -648,11 +652,12 @@ export function createSessionDetailView(ctx) {
     return (
       <div className="fade-up">
         {!shareMode ? (
-          <button className="trace-back" onClick={() => navigate('sessions')}>
+          <GlassButton className="trace-back" onClick={() => navigate('sessions')}>
             ← 返回会话列表
-          </button>
+          </GlassButton>
         ) : null}
         <section className="session-summary-card panel-card">
+          <PanelGlass />
           <div className="session-summary-head">
             <div>
               <div className="session-summary-kicker">Summary</div>
@@ -660,7 +665,7 @@ export function createSessionDetailView(ctx) {
             </div>
             <div className="session-summary-actions">
               {!readOnly && !shareMode ? (
-                <button
+                <GlassButton
                   className="btn-ghost-sm session-summary-ai-action"
                   disabled={summaryThinking.value}
                   onClick={() => resummarizeSession()}
@@ -675,9 +680,9 @@ export function createSessionDetailView(ctx) {
                     <path d="M4 3v2" />
                   </svg>
                   {summaryThinking.value ? SESSION_SUMMARY_STATUS.Thinking : '重新总结'}
-                </button>
+                </GlassButton>
               ) : null}
-              <button
+              <GlassButton
                 className="btn-ghost-sm"
                 onClick={async () => {
                   try {
@@ -695,9 +700,9 @@ export function createSessionDetailView(ctx) {
                   <path d="M9 3h6v4H9z" />
                 </svg>
                 {summaryCopied.value ? '已复制' : '复制 Markdown'}
-              </button>
+              </GlassButton>
               {!readOnly && !shareMode ? (
-                <button className="btn-ghost-sm" onClick={() => openShareDialog()}>
+                <GlassButton className="btn-ghost-sm" onClick={() => openShareDialog()}>
                   <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                     <circle cx="18" cy="5" r="3" />
                     <circle cx="6" cy="12" r="3" />
@@ -706,7 +711,7 @@ export function createSessionDetailView(ctx) {
                     <path d="m15.4 6.5-6.8 4" />
                   </svg>
                   分享
-                </button>
+                </GlassButton>
               ) : null}
             </div>
           </div>
@@ -721,6 +726,7 @@ export function createSessionDetailView(ctx) {
           )}
         </section>
         <div className="panel-card" style={{ padding: 0, overflow: 'hidden' }} ref={(el) => { traceAreaEl = el }}>
+          <PanelGlass />
           <div className="trace-meta-bar">
             {session.value?.model ? (
               <span className="trace-meta-item">
@@ -784,7 +790,7 @@ export function createSessionDetailView(ctx) {
             : shareMode && publicShareTraceError?.value && traceItems.value.length === 0
               ? <div className="empty-state" style={{ padding: '32px 20px' }}>
                   <p>{publicShareTraceError.value}</p>
-                  <button type="button" className="btn-ghost-sm" onClick={() => fetchPublicShareTrace(routeShareToken.value)}>重试</button>
+                  <GlassButton type="button" className="btn-ghost-sm" onClick={() => fetchPublicShareTrace(routeShareToken.value)}>重试</GlassButton>
                 </div>
               : traceItems.value.length === 0
                 ? <div className="empty-state" style={{ padding: '32px 20px' }}><p>暂无调用记录</p></div>
@@ -802,7 +808,7 @@ export function createSessionDetailView(ctx) {
                       {filterCategories.value.map((cat) => {
                         const pressed = activeTraceCategory.value === cat
                         return (
-                          <button
+                          <GlassButton
                             key={cat}
                             type="button"
                             className={'trace-filter-chip trace-filter-chip--' + cat}
@@ -812,7 +818,7 @@ export function createSessionDetailView(ctx) {
                           >
                             <span className={'trace-role-dot trace-role-dot--' + (TRACE_FILTER_DOTS[cat] || cat)} aria-hidden="true" />
                             {TRACE_FILTER_LABELS[cat] || cat}
-                          </button>
+                          </GlassButton>
                         )
                       })}
                     </div>
@@ -843,7 +849,7 @@ export function createSessionDetailView(ctx) {
                       >
                         <span className="trace-seq">{it.seq || ''}</span>
                         {it.kind === 'subagent' && !shareMode ? (
-                          <button
+                          <GlassButton
                             className="trace-expand-btn"
                             aria-label={expandedSubagents.value[it.childSessionId] ? '收起子代理' : '展开子代理'}
                             aria-expanded={!!expandedSubagents.value[it.childSessionId]}
@@ -853,7 +859,7 @@ export function createSessionDetailView(ctx) {
                             }}
                           >
                             <ChevronIcon direction={expandedSubagents.value[it.childSessionId] ? 'down' : 'right'} />
-                          </button>
+                          </GlassButton>
                         ) : (
                           <span className={'trace-role-dot trace-role-dot--' + it.role} aria-hidden="true" />
                         )}
@@ -864,14 +870,14 @@ export function createSessionDetailView(ctx) {
                       </div>
                     ))}
                     {shareMode && publicShareTraceNextOffset?.value != null ? (
-                      <button
+                      <GlassButton
                         type="button"
                         className="trace-load-more"
                         disabled={publicShareTraceLoadingMore?.value}
                         onClick={() => fetchPublicShareTrace(routeShareToken.value, true)}
                       >
                         {publicShareTraceLoadingMore?.value ? '正在加载…' : '加载更多'}
-                      </button>
+                      </GlassButton>
                     ) : null}
                   </div>
                   )}
@@ -912,6 +918,7 @@ export function createSessionDetailView(ctx) {
         </div>
         {shareMode ? (
           <section className="panel-card share-agent-prompt-card">
+            <PanelGlass />
             <div>
               <div className="session-summary-kicker">Agent prompt</div>
               <h3>需要更深上下文时再检索</h3>
@@ -919,10 +926,10 @@ export function createSessionDetailView(ctx) {
                 ? 'Agent 可按页读取当前分享范围内经过过滤和脱敏的调用链。'
                 : 'Agent 可使用搜索与分页资源读取经过过滤和脱敏的分享内容。'}</p>
             </div>
-            <textarea readOnly defaultValue={agentPrompt} rows={5} />
-            <button className="btn-ghost-sm" disabled={!agentPrompt} onClick={() => copyAgentPrompt()}>
+            <textarea aria-label="Agent 提示词" readOnly defaultValue={agentPrompt} rows={5} />
+            <GlassButton className="btn-ghost-sm" disabled={!agentPrompt} onClick={() => copyAgentPrompt()}>
               {agentPromptCopied.value && copiedAgentPromptValue === agentPrompt ? '已复制' : '复制给 Agent'}
-            </button>
+            </GlassButton>
           </section>
         ) : null}
         {!readOnly && !shareMode && shareDialogOpen.value ? (
@@ -965,14 +972,14 @@ export function createSessionDetailView(ctx) {
                     <div style={{ display: 'grid', gap: '7px', minWidth: 0 }}>
                       <span style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>分享链接</span>
                       <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'stretch', minWidth: 0 }}>
-                        <input readOnly value={displayedShareUrl(shareResult.value)} style={{ width: '100%', minWidth: 0, flex: '1 1 360px', boxSizing: 'border-box', borderRadius: '8px', border: '1px solid var(--control-stroke)', background: 'rgba(255,255,255,0.03)', color: 'var(--text-primary)', padding: '9px 10px', fontSize: '12px' }} />
-                        <Button variant="outline" style={{ flex: '0 0 auto' }} onClick={(event) => copyShareValue(displayedShareUrl(shareResult.value), shareLinkCopied, event.currentTarget.closest('[role="dialog"]'))}>{shareLinkCopied.value ? '已复制' : '复制链接'}</Button>
+                        <input readOnly aria-label="分享链接" value={displayedShareUrl(shareResult.value)} style={{ width: '100%', minWidth: 0, flex: '1 1 360px', boxSizing: 'border-box', borderRadius: '8px', border: '1px solid var(--control-stroke)', background: 'rgba(255,255,255,0.03)', color: 'var(--text-primary)', padding: '9px 10px', fontSize: '12px' }} />
+                        <GlassButton as={Button} variant="outline" style={{ flex: '0 0 auto' }} onClick={(event) => copyShareValue(displayedShareUrl(shareResult.value), shareLinkCopied, event.currentTarget.closest('[role="dialog"]'))}>{shareLinkCopied.value ? '已复制' : '复制链接'}</GlassButton>
                       </div>
                     </div>
                     <div style={{ display: 'grid', gap: '7px', minWidth: 0 }}>
                       <span style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>Agent Prompt</span>
                       <pre style={{ width: '100%', margin: 0, maxHeight: '180px', overflow: 'auto', boxSizing: 'border-box', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', wordBreak: 'break-word', borderRadius: '10px', border: '1px solid var(--control-stroke)', background: 'rgba(0,0,0,0.22)', padding: '12px', color: 'var(--text-primary)', fontSize: '11px', lineHeight: 1.6 }}>{shareResult.value.agent_prompt || ''}</pre>
-                      <Button variant="outline" style={{ justifySelf: 'start' }} onClick={(event) => copyShareValue(shareResult.value.agent_prompt, sharePromptCopied, event.currentTarget.closest('[role="dialog"]'))}>{sharePromptCopied.value ? '已复制' : '复制 Agent Prompt'}</Button>
+                      <GlassButton as={Button} variant="outline" style={{ justifySelf: 'start' }} onClick={(event) => copyShareValue(shareResult.value.agent_prompt, sharePromptCopied, event.currentTarget.closest('[role="dialog"]'))}>{sharePromptCopied.value ? '已复制' : '复制 Agent Prompt'}</GlassButton>
                     </div>
                   </div>
                 ) : null}
@@ -999,11 +1006,11 @@ export function createSessionDetailView(ctx) {
                             ) : null}
                           </div>
                           <div style={{ display: 'flex', flex: '0 1 auto', flexWrap: 'wrap', justifyContent: 'flex-end', gap: '6px', marginLeft: 'auto' }}>
-                            <Button variant="outline" size="sm" style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', flex: '0 0 auto' }} disabled={!share.share_url} onClick={(event) => copyActiveShare(share, event.currentTarget.closest('[role="dialog"]'))}>
+                            <GlassButton as={Button} variant="outline" size="sm" style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', flex: '0 0 auto' }} disabled={!share.share_url} onClick={(event) => copyActiveShare(share, event.currentTarget.closest('[role="dialog"]'))}>
                               <svg aria-hidden="true" xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect width="14" height="14" x="8" y="8" rx="2" /><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" /></svg>
                               {share.share_url ? (copiedActiveShareId.value === share.id ? '已复制' : '复制链接') : '链接不可用'}
-                            </Button>
-                            <Button variant="outline" size="sm" style={{ flex: '0 0 auto', color: '#fca5a5' }} disabled={!!revokingShareId.value} onClick={() => revokeShare(share.id)}>{revokingShareId.value === share.id ? '撤回中…' : '撤回'}</Button>
+                            </GlassButton>
+                            <GlassButton as={Button} variant="outline" size="sm" style={{ flex: '0 0 auto', color: '#fca5a5' }} disabled={!!revokingShareId.value} onClick={() => revokeShare(share.id)}>{revokingShareId.value === share.id ? '撤回中…' : '撤回'}</GlassButton>
                           </div>
                         </div>
                       ))}
@@ -1011,7 +1018,7 @@ export function createSessionDetailView(ctx) {
                   ) : activeSharesError.value ? (
                     <div role="alert" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px', padding: '12px', borderRadius: '10px', border: '1px solid rgba(248,113,113,0.24)', background: 'rgba(248,113,113,0.06)', color: '#fca5a5', fontSize: '12px' }}>
                       <span>{activeSharesError.value}</span>
-                      <Button variant="outline" size="sm" onClick={() => fetchActiveShares()}>重新加载</Button>
+                      <GlassButton as={Button} variant="outline" size="sm" onClick={() => fetchActiveShares()}>重新加载</GlassButton>
                     </div>
                   ) : (
                     <div style={{ padding: '16px 12px', borderRadius: '10px', border: '1px dashed rgba(255,255,255,0.1)', color: 'var(--text-muted)', fontSize: '12px', textAlign: 'center' }}>当前没有有效分享</div>
@@ -1020,8 +1027,8 @@ export function createSessionDetailView(ctx) {
                 </section>
               </div>
               <DialogFooter style={{ gap: '8px', flexWrap: 'wrap' }}>
-                {!shareResult.value ? <Button onClick={() => createShare()} disabled={shareCreating.value}>{shareCreating.value ? '创建中…' : '创建分享链接'}</Button> : null}
-                <Button variant="ghost" onClick={() => closeShareDialog()}>关闭</Button>
+                {!shareResult.value ? <GlassButton as={Button} onClick={() => createShare()} disabled={shareCreating.value}>{shareCreating.value ? '创建中…' : '创建分享链接'}</GlassButton> : null}
+                <GlassButton as={Button} variant="ghost" onClick={() => closeShareDialog()}>关闭</GlassButton>
               </DialogFooter>
             </DialogContent>
           </Dialog>

@@ -8,6 +8,8 @@ import { SCHEMA_SQL } from "../src/db/schema";
 import { createOtlpRoute } from "../src/routes/otlp";
 import { createSessionsRoute, createTurnsRoute, createStatsRoute } from "../src/routes/sessions";
 import { ingestService } from "../src/services/ingest";
+import { DEFAULT_PRICING } from "@agent-tracker/shared";
+import { costService } from "../src/services/cost";
 import { createIngestRoute } from "../src/routes/ingest";
 
 // 测试数据按 magpie internal/otlp/otel_wire.go 的真实 OTLP/HTTP JSON 形状构造，
@@ -76,7 +78,11 @@ describe("OTLP ingest", () => {
   let directory: string | undefined;
   let notifications: Array<Array<{ session_id: string; type: string }>>;
 
+  let previousPricing: ReturnType<typeof costService.getPricing>;
+
   beforeEach(() => {
+    previousPricing = costService.getPricing();
+    costService.setPricing(DEFAULT_PRICING);
     notifications = [];
     db = new Database(":memory:");
     db.exec("PRAGMA foreign_keys = ON;");
@@ -86,6 +92,7 @@ describe("OTLP ingest", () => {
   });
 
   afterEach(() => {
+    costService.setPricing(previousPricing);
     db.close();
     if (directory) rmSync(directory, { recursive: true, force: true });
     directory = undefined;
@@ -287,6 +294,32 @@ describe("OTLP ingest", () => {
       { ...nativeTurn(), type: "turn.error", error: "aborted" }, nativeTurn(),
     ] });
     expect(await turns("ses-magpie-1")).toHaveLength(2);
+  });
+
+  it("原生上报只按本次会话或 trace 查找关联，不随无关 OTLP 历史逐条扫描", async () => {
+    await post("/v1/traces", otlpPayload([generationSpan()]));
+    const sid = "ses-unrelated";
+    await post("/v1/ingest", { events: [
+      { type: "session.created", session_id: sid, agent: "opencode" },
+      { type: "message", session_id: sid, message_id: "user", role: "user", content: "prompt", created_at: START },
+      nativeTurn(sid),
+    ] });
+    const prepare = db.query.bind(db);
+    const queries = new Set<string>();
+    Object.defineProperty(db, "query", { value: (sql: string) => {
+      if (/ingest_events|native_sessions/.test(sql) && /^(SELECT|WITH)/.test(sql.trim()) && !/LIMIT 1$/.test(sql)) queries.add(sql);
+      return prepare(sql);
+    } });
+    const response = await post("/v1/ingest", { events: [{ ...nativeTurn(sid), turn_id: "another" }] });
+    expect(await response.json()).toMatchObject({ ingested: 1, errors: [] });
+    const plans = [...queries].flatMap(sql => {
+      const plan = prepare(`EXPLAIN QUERY PLAN ${sql.replace(/\$\w+/g, "?")}`);
+      return (plan.all(...Array(plan.paramsCount).fill(sid)) as { detail: string }[]).map(row => row.detail);
+    });
+    expect(plans.some(p => p.includes("idx_ingest_events_session"))).toBe(true);
+    expect(plans.filter(p => /SCAN (n|native_sessions|ingest_events|e)\b|SEARCH (ingest_events|e) .*\(source=\?\)$/.test(p))).toEqual([]);
+    expect(await turns("ses-magpie-1")).toHaveLength(1);
+    expect(await turns(sid)).toHaveLength(2);
   });
 
   it("纯原生 600 轮不会预生成跨消息组合阻塞 ingest", async () => {

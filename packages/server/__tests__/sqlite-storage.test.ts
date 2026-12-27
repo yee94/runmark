@@ -81,6 +81,19 @@ async function ingest(app: Hono, events: unknown[]) {
 }
 
 describe("monthly SQLite storage public interfaces", () => {
+  it("waits for a concurrent writer before opening a legacy database for backup", async () => {
+    const { path, root, db } = fixture();
+    db.exec("PRAGMA journal_mode=DELETE; BEGIN EXCLUSIVE;");
+    const backup = Bun.spawn([process.execPath, cli, "backup", "--db", path, "--out", join(root, "backup")], {
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    await Bun.sleep(500);
+    db.exec("COMMIT");
+    expect(await backup.exited, await new Response(backup.stderr).text()).toBe(0);
+    expect(existsSync(JSON.parse(await new Response(backup.stdout).text()).manifest)).toBe(true);
+  });
+
   it("automatically migrates on upgrade once, skips later releases and re-enables after inline", async () => {
     const { path, app } = fixture();
     await ingest(app, [{ type: "tool.result", session_id: "auto", call_id: "c", tool_name: "read", output_text: "自动升级正文".repeat(3000), duration_ms: 1, created_at: "2026-06-01T00:00:00Z" }]);

@@ -310,6 +310,11 @@ describe("Project memory API", () => {
       cursor = page.next_cursor;
     }
     expect(ids.size).toBe(240);
+    expect(index.markdown).toContain("[project / shared]");
+    expect(index.markdown).toContain("[global / shared]");
+    const links = [...index.markdown.matchAll(/\]\(([^)]+)\)/g)].map((match:any)=>match[1]);
+    expect((await app.request(links[0])).status).toBe(200);
+    expect((await app.request(links.at(-1))).status).toBe(200);
   });
 
   it("migrates retired local records without losing facts, sources or forgotten state", async () => {

@@ -5,6 +5,7 @@ import type { ServerConfig } from "../config";
 import { formatSchedule, parseSchedule } from "./agentSchedule";
 import { beijingDateStart, beijingParts } from "./stats";
 import { buildLlmAuthHeaders } from "./llmHeaders";
+import { markSessionsSkipped } from "./backfill";
 import { computeMatterPlanMetrics, parseMatterPlan, validateMatterPlan, type MatterPlan } from "./matterPlan";
 import { costService } from "./cost";
 import { MemoryService, memoryUserText, type MemoryChange, type MemoryContext } from "./memory";
@@ -156,7 +157,11 @@ const MATTER_SEARCH_BATCH_SIZE = 24;
 const MATTER_SEARCH_MAX_BATCHES = 2;
 
 const SESSION_SUMMARY_TRIGGERS = [{ id: "chat_event", enabled: true, schedule: "session:debounce:5m" }];
+const MEMORY_EXTRACTION_TRIGGERS = [{ id: "chat_event", enabled: true, schedule: "session:debounce:15m" }];
 const MATTER_ARCHIVE_TRIGGERS = [{ id: "chat_event", enabled: true, schedule: "throttle:10m" }];
+const MEMORY_EXTRACTION_MAX_AUTO_CREATES_PER_BATCH = 2;
+const MEMORY_NAMESPACE_SOFT_LIMITS: Record<"global" | "project", number> = { global: 40, project: 80 };
+const MEMORY_AUTO_CONSOLIDATION_MIN_ACTIVE = 20;
 const DEFAULT_LLM_BASE_URL = "https://api.deepseek.com";
 const DEFAULT_LLM_MODEL = "deepseek-chat";
 const BUILTIN_PROMPT_VERSION = "agent-tracker-react-tools-v10";
@@ -190,8 +195,8 @@ ${REACT_PROTOCOL_PROMPT}
 
 const SESSION_SUMMARY_TASK_BRIEF = `当单个 session 出现新对话事件并在防抖等待结束后，读取 session context，生成短标题、短摘要和会话 Markdown 摘要，并调用 session.summary.write 写入 sessions.title、sessions.AISummary 与 session_summaries。防抖按 session 维度独立计时（schedule 如 session:debounce:5m），互不影响；同一批内的 Session 仍逐个独立总结，避免不同 Session 的总结上下文串写。`;
 
-const MEMORY_EXTRACTION_PROMPT_VERSION = `${BUILTIN_PROMPT_VERSION}-memory-scopes-v5`;
-const MEMORY_CONSOLIDATION_PROMPT_VERSION = `${BUILTIN_PROMPT_VERSION}-memory-index-v1`;
+const MEMORY_EXTRACTION_PROMPT_VERSION = `${BUILTIN_PROMPT_VERSION}-memory-scopes-v6`;
+const MEMORY_CONSOLIDATION_PROMPT_VERSION = `${BUILTIN_PROMPT_VERSION}-memory-index-v2`;
 const MEMORY_RECALL_PROMPT_VERSION = `${BUILTIN_PROMPT_VERSION}-memory-recall-v1`;
 const MATTER_WORKFLOW_PROMPT_VERSION = `${BUILTIN_PROMPT_VERSION}-matter-workflow-v2`;
 const MEMORY_EXTRACTION_SYSTEM_PROMPT = `你是长期记忆提取智能体。
@@ -201,11 +206,13 @@ ${REACT_PROTOCOL_PROMPT}
 
 默认不存，宁可漏存，不为完成任务凑记忆数量。按以下顺序判断每个候选，完成全部判断后提交。
 
-1. 留存价值：只依据本批真实用户自己表达的原文，识别下次独立任务仍需遵循的稳定偏好、持续协作纠正、项目动机/约束或长期资料入口。必须说明即使当前任务已完成，为何仍需保存、在哪类后续独立任务适用；仅“用户明确要求/这是项目约束/跨会话有用”不构成依据。不从一次命令、一次认可或一个bug报告推断长期规则。单次提交/推送/发布授权、接受有损方案、截图修复、worktree/分支安排、实验并发/轮次、本机PATH/ABI/版本快照、当前接入进度一律跳过；重复执行的定时任务正文仍是任务配置。代码、Skill、仓库指令和任务配置可直接查到的实现/schema/操作细节留在原处，只保存无法由这些权威推导且有原文支持的长期理由或约束。子任务派发、后台/合成消息即使role=user也不是真实用户来源。邻近对话和assistant只用于理解；引用资料、历史会话摘要和system-reminder等附加内容不是当前用户证据。不保存凭据、进度或工具输出。不确定长期性就跳过，不把一次任务的“不再/不要”自动解释为长期偏好。
-2. 适用范围：先确定事实讨论的对象，再核对 source_identity.repo_url/directory。global 用于不依赖特定仓库的稳定背景、偏好和协作约定；project 用于与来源仓库匹配的产品/业务/架构要求。来源会话在哪个目录，不等于事实属于哪个项目；对象与来源身份矛盾时跳过并说明 identity_mismatch，不改存全局，也不猜目标仓库。范围证据不足时跳过；有明确项目对象且身份匹配时可用 project。仅使用 available_scopes，所有范围跨机器共享。
-3. 查重：查阅 existing_memories 和对应 named_agent_memories，必要时 memory.list/read 分页核对。同范围同一事实更新原 ID，已完整记录且没有新信息则跳过。forgotten_exclusions仅是已清理项的排除参考，不是待恢复事实；同类内容换名或换来源也不得自动重建，只有新真实用户明确要求重新保存才按原ID恢复。不得根据这些元数据补全旧正文。agent_key 默认共享；仅原文明确针对命名 Agent 时用来源消息的真实身份，客户端产品名不是 Agent。保存稳定通用约定无需等待用户说“记住”，但必须有其长期适用的原文依据。
-4. 分类与表达：type 与 scope 独立。user 是背景/稳定偏好；feedback 是协作纠正或认可；project 是项目动机/约束；reference 是查询最新资料的指针。每条一个事实，name 用短 kebab-case，description 用一行摘要帮助判断相关性，包含主题、适用边界和核心结论，不强制固定句式，不承载详细操作步骤；正文保留原文适用边界，feedback/project 含 Why: 和 How to apply:。缺依据的理由写未知，相对日期按来源时间转为绝对日期。
-5. 依据：每项 change 携带 assessment={quote,retention_reason,scope_reason,durable_basis,future_use}。quote是message_id对应用户自己表达且支持长期适用的一段连续原文；retention_reason解释原文为何超出当前任务，而不是把结论重复一遍。durable_basis仅取explicit_memory_request（明确记住）、stable_preference（稳定偏好/背景）、standing_constraint（持续约束/动机）、reference_pointer（长期资料入口）；future_use写具体后续独立场景及使用边界。不能举出适用场景或原文不支持长期性则跳过。遗忘只须原文和范围依据。skipped=[{message_id,reason}]记录单次任务、既有权威重复、来源不真实、身份冲突、已清理同类或证据不足。
+1. 留存价值：只依据本批真实用户自己表达的原文，识别下次独立任务仍需遵循的稳定偏好、持续协作纠正、跨模块架构约束或长期资料入口。必须说明即使当前任务已完成，为何仍需保存、在哪类后续独立任务适用；仅“用户明确要求/这是项目约束/跨会话有用”不构成依据。不从一次命令、一次认可或一个bug报告推断长期规则。
+   - **功能需求与局部 UI 红线**：单页面、单弹窗、单组件的具体需求、手势、按钮位置、可见性筛选、加载方式、缓存策略、动画微调或文案要求（如“通知上滑消失”“某页隐藏某项”“某按钮放右上角”“某功能懒加载”）属于**当前功能开发需求**，写进代码后即以代码为准，**一律跳过、严禁提取为长期记忆**；不要把一个子功能的验收细节拆成多条独立记忆。
+   - 单次提交/推送/发布授权、接受有损方案、截图修复、worktree/分支安排、实验并发/轮次、本机PATH/ABI/版本快照、当前接入进度一律跳过；重复执行的定时任务正文仍是任务配置。代码、Skill、仓库指令和任务配置可直接查到的实现/schema/操作细节留在原处，只保存无法由这些权威推导且有原文支持的长期理由或跨模块约束。子任务派发、后台/合成消息即使role=user也不是真实用户来源。邻近对话和assistant只用于理解；引用资料、历史会话摘要和system-reminder等附加内容不是当前用户证据。不保存凭据、进度或工具输出。不确定长期性就跳过，不把一次任务的“不再/不要”自动解释为长期偏好。
+2. 适用范围：先确定事实讨论的对象，再核对 source_identity.repo_url/directory。global 只用于不依赖特定仓库的稳定通用偏好和协作约定，**严禁在 global 写入 type=project，也禁止把针对特定产品/项目（如某 App 或单仓库）的视觉、功能、架构或验收要求改用 type=feedback 写入 global**。当 available_scopes 仅含 ["global"]（缺少仓库身份）时，所有针对特定项目的事实一律跳过，不得回退存全局。project 用于与来源仓库匹配的跨模块产品/架构约束；来源会话目录不等于事实所属项目，对象与来源身份矛盾时跳过并说明 identity_mismatch，不改存全局也不猜目标仓库。仅使用 available_scopes，所有范围跨机器共享。
+3. 查重与容量预算：查阅 existing_memories、named_agent_memories 与 namespace_budgets，必要时 memory.list/read 分页核对。同范围同一主题优先 update 合并到原 ID，已完整记录且没有新信息则跳过。单批自动提取最多新建 ${MEMORY_EXTRACTION_MAX_AUTO_CREATES_PER_BATCH} 条记忆（update 合并已有主题不限）；当 namespace_budgets 显示该范围已达软上限（global ${MEMORY_NAMESPACE_SOFT_LIMITS.global} 条、project ${MEMORY_NAMESPACE_SOFT_LIMITS.project} 条，mode=merge_only）时，自动提取禁止新建，只能 update 合并到已有记忆或跳过（仅用户原文明确说“记住”且 explicit=true 才允许突破上限新建）。forgotten_exclusions 仅是已清理项的排除参考，同类内容换名或换来源也不得自动重建。agent_key 默认共享；仅原文明确针对命名 Agent 时用来源消息真实身份，客户端产品名不是 Agent。
+4. 分类与表达：type 与 scope 独立。user 是背景/稳定偏好；feedback 是跨任务协作纠正或认可；project 是跨模块项目动机/约束（仅限 project 范围）；reference 是查询最新资料的指针。每条一个主题，name 用短 kebab-case，description 用一行摘要帮助判断相关性，包含主题、适用边界和核心结论，不承载详细操作步骤；正文保留原文适用边界，feedback/project 含 Why: 和 How to apply:。缺依据的理由写未知，相对日期按来源时间转为绝对日期。
+5. 依据：每项 change 携带 assessment={quote,retention_reason,scope_reason,durable_basis,future_use}。quote是message_id对应用户自己表达且支持长期适用的一段连续原文；retention_reason解释原文为何超出当前任务且无法仅靠代码表达，而不是把结论重复一遍。durable_basis仅取explicit_memory_request（明确记住）、stable_preference（稳定偏好/背景）、standing_constraint（持续跨模块约束/动机）、reference_pointer（长期资料入口）；future_use写具体后续独立场景及使用边界。不能举出适用场景或原文不支持长期性则跳过。遗忘只须原文和范围依据。skipped=[{message_id,reason}]记录单次任务、局部功能/UI需求、既有权威重复、来源不真实、身份冲突、容量合并跳过、已清理同类或证据不足。
 6. 提交：memory.extraction.write 一次原子提交 changes、skipped 和进度；无候选时 changes=[] 是正常结果。更新/遗忘使用已读取的 expected_revision。仅本批真实用户消息可作来源，成功前不声称已保存。遗忘仅源于用户明确要求；恢复需遗忘后的新明确要求，先按原 scope/agent_key 查 forgotten 元数据，再提交 restore=true、explicit=true 与完整正文。`;
 
 const MEMORY_EXTRACTION_TASK_BRIEF = "逐个 Session 防抖读取未处理的真实对话原文，参考 effective 适用记忆，按语义选择 global/project 及可选命名 Agent，所有记忆跨机器共享，通过 memory.extraction.write 原子提交跨范围变更与进度。默认关闭；启用只处理新内容，不自动回填历史。";
@@ -392,7 +399,7 @@ const BUILTIN_AGENTS: BuiltinAgentInput[] = [
     description: "从新增真实对话提取全局及项目长期事实，跨机器共享，支持命名 Agent，默认关闭。",
     enabled: false,
     tools: DEFAULT_TOOLS.memory,
-    triggers: SESSION_SUMMARY_TRIGGERS,
+    triggers: MEMORY_EXTRACTION_TRIGGERS,
     systemPrompt: MEMORY_EXTRACTION_SYSTEM_PROMPT,
     taskBrief: MEMORY_EXTRACTION_TASK_BRIEF,
   },
@@ -627,6 +634,19 @@ export function seedBuiltinAgentConfig(db: Database): void {
       db.query("UPDATE agents SET label=?, updated_at=? WHERE id=? AND label='项目记忆提取'").run(agent.label, now, agent.id);
       db.query("UPDATE agents SET description=?, updated_at=? WHERE id=? AND description='从新增真实对话提取项目长期事实，默认关闭。'").run(agent.description, now, agent.id);
       db.query("UPDATE agents SET description=?, updated_at=? WHERE id=? AND description='从新增真实对话提取全局、项目及本机长期事实，支持命名 Agent，默认关闭。'").run(agent.description, now, agent.id);
+      const current = db.query("SELECT triggers, system_prompt FROM agents WHERE id=?").get(agent.id) as { triggers: string | null; system_prompt: string | null } | null;
+      if (current && !(current.system_prompt ?? "").includes(MEMORY_EXTRACTION_PROMPT_VERSION)) {
+        const triggers = readJson<Array<Record<string, unknown>>>(current.triggers, []);
+        let migrated = false;
+        const nextTriggers = triggers.map(item => {
+          if (item?.id === "chat_event" && item?.schedule === "session:debounce:5m") {
+            migrated = true;
+            return { ...item, schedule: "session:debounce:15m" };
+          }
+          return item;
+        });
+        if (migrated) db.query("UPDATE agents SET triggers=?, updated_at=? WHERE id=?").run(JSON.stringify(nextTriggers), now, agent.id);
+      }
     }
     const promptVersion = agent.id === MEMORY_EXTRACTION_AGENT_ID ? MEMORY_EXTRACTION_PROMPT_VERSION
       : agent.id === MEMORY_CONSOLIDATION_AGENT_ID ? MEMORY_CONSOLIDATION_PROMPT_VERSION
@@ -2240,13 +2260,18 @@ export class AgentRuntime {
     const memory = new MemoryService(this.db);
     const allowedTools = readJson<string[]>(agent.tools, ["memory.read", "memory.consolidation.write"]);
     const sessions = normalizeStringList([...(input.session_ids ?? []), ...(input.session_id ? [input.session_id] : [])]);
-    if (!sessions.length) throw new Error("session_id is required for Memory Consolidation Agent");
     const namespaces = new Map<string, MemoryContext>();
-    for (const session_id of sessions) {
-      const agents = this.db.query("SELECT DISTINCT agent_key FROM messages WHERE session_id=? AND agent_key IS NOT NULL AND agent_key!=''").all(session_id) as Array<{ agent_key: string }>;
-      for (const agent_key of [undefined, ...agents.map(row => row.agent_key)]) {
-        for (const ns of memory.catalog({ session_id, agent_key, view: "effective" }).namespaces) namespaces.set(ns.id, ns.context);
+    if (sessions.length) {
+      for (const session_id of sessions) {
+        const agents = this.db.query("SELECT DISTINCT agent_key FROM messages WHERE session_id=? AND agent_key IS NOT NULL AND agent_key!=''").all(session_id) as Array<{ agent_key: string }>;
+        for (const agent_key of [undefined, ...agents.map(row => row.agent_key)]) {
+          for (const ns of memory.catalog({ session_id, agent_key, view: "effective" }).namespaces) namespaces.set(ns.id, ns.context);
+        }
       }
+    } else if (input.memory_context) {
+      for (const ns of memory.catalog(input.memory_context).namespaces) namespaces.set(ns.id, ns.context);
+    } else {
+      for (const stale of memory.staleConsolidationNamespaces(MEMORY_AUTO_CONSOLIDATION_MIN_ACTIVE)) namespaces.set(stale.id, stale.context);
     }
     const usage = this.memoryUsage(jobId, provider, model, "长期记忆索引整理");
     const outputs: unknown[] = [];
@@ -2255,8 +2280,11 @@ export class AgentRuntime {
       const catalog = memory.catalog(context);
       if (!catalog.items.length) continue;
       const version = memory.version(context);
+      const compactItems = catalog.items.map(({ id, name, type, description, revision, recall_count, updated_at }) => ({
+        id, name, type, description, revision, recall_count, updated_at,
+      }));
       const prompt = [agent.task_brief, "available_tools:", JSON.stringify(toolSchemasFor(allowedTools)),
-        "context_package:", JSON.stringify({ namespace: context, expected_version: version, memories: catalog.items })].join("\n");
+        "context_package:", JSON.stringify({ namespace: context, expected_version: version, memories: compactItems })].join("\n");
       prompts.push(prompt);
       let committed: unknown;
       const read = new Set<string>();
@@ -2289,8 +2317,8 @@ export class AgentRuntime {
     const allowedTools = readJson<string[]>(agent.tools, ["memory.recall.select"]);
     const context = { ...input.memory_context, ...(input.session_id ? { session_id: input.session_id } : {}), view: "effective" as const };
     const excluded = new Set(input.exclude_memory_ids ?? []);
-    const manifest = memory.catalog(context).items.filter(item => !excluded.has(item.id)).slice(0, 200)
-      .map(({ id, name, type, scope, agent_key, description }) => ({ id, name, type, scope, agent_key, description }));
+    const manifest = memory.recallCandidates(context, excluded, 200)
+      .map(({ id, description, item: { name, type, scope, agent_key } }) => ({ id, name, type, scope, agent_key, description }));
     const usage = this.memoryUsage(jobId, provider, model, "相关记忆选择");
     if (!input.search_query?.trim() || !manifest.length) return { ...usage.total, summary: "无相关候选", output: { items: [] } };
     const prompt = [agent.task_brief, "available_tools:", JSON.stringify(toolSchemasFor(allowedTools)),
@@ -2368,15 +2396,35 @@ export class AgentRuntime {
             view: (args.view ?? (effective && args.scope === undefined ? "effective" : "scoped")) as MemoryContext["view"] };
         };
         const existing = memory.catalog(context);
-        const namedAgentMemories = agentKeys.map(agent_key => ({ agent_key, ...memory.catalog({ ...context, agent_key }) }));
+        const compactItem = (item: { id: string; scope: string; agent_key: string; type: string; name: string; description: string; revision: number }) => ({
+          id: item.id,
+          scope: item.scope,
+          ...(item.agent_key ? { agent_key: item.agent_key } : {}),
+          type: item.type,
+          name: item.name,
+          description: item.description,
+          revision: item.revision,
+        });
+        const compactExisting = { items: existing.items.map(compactItem), has_more: false };
+        const namedAgentMemories = agentKeys.map(agent_key => ({
+          agent_key,
+          items: memory.catalog({ ...context, agent_key }).items.filter(item => item.agent_key === agent_key).map(compactItem),
+          has_more: false,
+        }));
         const availableScopes = (["global", "project"] as const).filter(scope => {
           try { memory.list({ session_id: sessionId, scope, view: "scoped" }, { limit: 1 }); return true; }
           catch { return false; }
         });
+        const namespaceBudgets = Object.fromEntries(availableScopes.map(scope => {
+          const active = memory.activeCount({ session_id: sessionId, scope, view: "scoped" });
+          const softLimit = MEMORY_NAMESPACE_SOFT_LIMITS[scope];
+          return [scope, { active, soft_limit: softLimit, mode: active >= softLimit ? "merge_only" : "normal" }];
+        }));
         const prompt = [agent.task_brief, "available_tools:", JSON.stringify(toolSchemasFor(allowedTools)),
           "context_package:", JSON.stringify({ session_id: sessionId, source_identity: { agent_keys: agentKeys, repo_url: existing.namespaces.find(ns => ns.scope === "project")?.context.repo_url ?? null, ...this.db.query("SELECT directory FROM sessions WHERE id=?").get(sessionId) as object },
-            available_scopes: availableScopes, messages, adjacent_context: adjacent, existing_memories: existing, named_agent_memories: namedAgentMemories,
-            forgotten_exclusions: memory.extractionExclusions(context), named_agent_exclusions: agentKeys.map(agent_key => ({ agent_key, items: memory.extractionExclusions({ ...context, agent_key }) })) })].join("\n");
+            available_scopes: availableScopes, namespace_budgets: namespaceBudgets, max_auto_creates_per_batch: MEMORY_EXTRACTION_MAX_AUTO_CREATES_PER_BATCH,
+            messages, adjacent_context: adjacent, existing_memories: compactExisting, named_agent_memories: namedAgentMemories,
+            forgotten_exclusions: memory.extractionExclusions(context), named_agent_exclusions: agentKeys.map(agent_key => ({ agent_key, items: memory.extractionExclusions({ ...context, agent_key }, true) })) })].join("\n");
         prompts.push(prompt);
         let committed: (ReturnType<MemoryService["commitExtraction"]> & { skipped: Array<{message_id:string;reason:string}> }) | undefined;
         await this.runReactLoop(provider, model, agent.system_prompt || MEMORY_EXTRACTION_SYSTEM_PROMPT, prompt, (name, args) => {
@@ -2394,12 +2442,28 @@ export class AgentRuntime {
               if (!Array.isArray(args.changes)) throw new Error("changes must be an array");
               const skipped = args.skipped ?? [];
               if (!Array.isArray(skipped) || skipped.some(item => !userIds.has(item?.message_id) || typeof item.reason !== "string" || !item.reason.trim() || item.reason.length > 2000)) throw new Error("Invalid skipped decision");
+              let autoCreates = 0;
+              const projectedCounts = new Map<string, number>();
               const changes: MemoryChange[] = args.changes.map((change, index) => {
                 if (!change || !userIds.has(change.message_id)) throw new Error("Each change requires a new user message_id from this batch");
                 if (!change.assessment || !change.scope) throw new Error("Each change requires assessment and explicit scope");
                 const target = scopedContext(change);
                 if (target.agent_key && target.agent_key !== sourceAgents.get(change.message_id)) throw new Error("Named Agent must match the source message identity");
                 if (!availableScopes.includes(target.scope ?? "project")) throw new Error("Memory scope requires a reliable source identity");
+                if (change.action === "create" && change.explicit !== true) {
+                  autoCreates++;
+                  if (autoCreates > MEMORY_EXTRACTION_MAX_AUTO_CREATES_PER_BATCH) {
+                    throw new Error(`At most ${MEMORY_EXTRACTION_MAX_AUTO_CREATES_PER_BATCH} new automatic memories may be created per batch; update/merge into existing memories or skip lower-value candidates`);
+                  }
+                  const scope = target.scope ?? "project";
+                  const bucketKey = `${scope}:${target.agent_key ?? ""}`;
+                  const currentCount = projectedCounts.get(bucketKey) ?? memory.activeCount(target);
+                  const softLimit = MEMORY_NAMESPACE_SOFT_LIMITS[scope];
+                  if (currentCount >= softLimit) {
+                    throw new Error(`Namespace ${scope} reached capacity limit (${softLimit}); update/merge into an existing memory instead of creating a new one, or skip unless the user explicitly asked to remember`);
+                  }
+                  projectedCounts.set(bucketKey, currentCount + 1);
+                }
                 return { action: change.action, id: change.id, context: target, input: {
                   operation_id: `extraction:${sessionId}:${cursor}:${nextCursor}:${index}`,
                   source: { session_id: sessionId, message_id: change.message_id, job_id: jobId, explicit: change.explicit, assessment: change.assessment },
@@ -2430,6 +2494,19 @@ export class AgentRuntime {
         if (!committed) throw new Error(`Memory extraction did not commit session: ${sessionId}`);
         cursor = nextCursor;
         outputs.push({ session_id: sessionId, ...committed });
+      }
+      if (outputs.some((item: any) => item.session_id === sessionId && Array.isArray(item.results) && item.results.length > 0)) {
+        const consolidator = this.listAgents().find(item => item.id === MEMORY_CONSOLIDATION_AGENT_ID);
+        if (consolidator?.enabled && this.config.agentAutoRunEnabled) {
+          const hasStale = memory.catalog({ session_id: sessionId, view: "effective" }).namespaces.some(ns => {
+            const count = memory.activeCount(ns.context);
+            return count >= MEMORY_AUTO_CONSOLIDATION_MIN_ACTIVE && memory.staleConsolidationNamespaces(MEMORY_AUTO_CONSOLIDATION_MIN_ACTIVE).some(s => s.id === ns.id);
+          });
+          if (hasStale) {
+            try { this.startAgent(MEMORY_CONSOLIDATION_AGENT_ID, { session_id: sessionId, trigger: "memory_extraction", run_reason: "auto_consolidate_after_extraction" }); }
+            catch (err) { if (!(err instanceof AgentRunBusyError)) this.logger?.debug(`auto consolidation skipped: ${err instanceof Error ? err.message : String(err)}`); }
+          }
+        }
       }
     }
     return { ...total, summary: `长期记忆提取完成，提交 ${outputs.length} 批`, prompt: prompts.join("\n\n"), output: { batches: outputs } };
@@ -3218,6 +3295,8 @@ export class AgentRuntime {
       title: digest.title,
       skipped: isRoutineContentDigest(digest),
     })));
+    markSessionsSkipped(this.db, allDigests.filter((digest) => isRoutineContentDigest(digest))
+      .map((digest) => String(digest.id)), "routine_content");
     // 候选会话全部是定时内容产物时，本轮无需归档，视为正常跳过而非失败
     if (!digests.length) {
       return {
@@ -3425,6 +3504,9 @@ export class AgentRuntime {
       output_tokens: planReact.llm.output_tokens,
       total_tokens: planReact.llm.total_tokens,
     };
+    markSessionsSkipped(this.db, (planParsed.session_dispositions ?? [])
+      .filter((d) => String(d.action || "").startsWith("skip") && d.session_id)
+      .map((d) => String(d.session_id)), "llm_skip");
     // 模型判定无可归档工程事项（planned_matter_count=0）是协议允许的正常结论，按 success 跳过
     if (!plannedMatters.length) {
       return {
@@ -3647,9 +3729,10 @@ export class AgentRuntime {
     ).all(id).map(({ session_id }) => session_id);
     const board = new ProjectBoard(this.db);
     const workflow = board.state(id);
+    // 合并既有与本批会话：补账写回不能把旧关联会话踢回缺口
     const sessionIds = workflow
       ? [...new Set([...existingSessionIds, ...plannedSessionIds.filter((sessionId) => board.sessionProject(sessionId) === workflow.project_id)])]
-      : plannedSessionIds;
+      : [...new Set([...existingSessionIds, ...plannedSessionIds])];
     const title = String(matter.title || "未命名事项").slice(0, 160);
     const markdown = String(matter.markdown || matter.summary || title);
     const nextFields = {

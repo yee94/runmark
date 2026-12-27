@@ -157,3 +157,35 @@ test("disabled or failing recall never retries or falls back to keyword matching
   expect(await (await request()).json()).toEqual({ items: [] });
   expect(calls).toBe(1);
 });
+
+test("recall manifest reserves global slots when project memories exceed 200", async () => {
+  for (let i = 0; i < 210; i++) seed(`proj-${i}`, "project");
+  const g = seed("global-pref", "global");
+  getAgentRuntime(db, config);
+  db.query("UPDATE agents SET enabled=1 WHERE id=?").run(MEMORY_RECALL_AGENT_ID);
+  let seenIds: string[] = [];
+  globalThis.fetch = (async (_url, init) => {
+    const req = JSON.parse(String(init?.body));
+    const manifest = JSON.parse(req.messages[1].content.split("context_package:\n")[1]).manifest;
+    seenIds = manifest.map((item: any) => item.id);
+    return Response.json({ choices: [{ message: { content: JSON.stringify({ tool_calls: [{ name: "memory.recall.select", arguments: { ids: [g.id] } }] }) } }], usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 } });
+  }) as typeof fetch;
+  const app = createMemoriesRoute(db, config);
+  const res = await app.request("/v1/memories/recall", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ session_id: "source", query: "全局偏好" }) });
+  expect(res.status).toBe(200);
+  expect(seenIds).toHaveLength(200);
+  expect(seenIds).toContain(g.id);
+});
+
+test("consolidation supports memory_context and stale namespace discovery without session_id", async () => {
+  const a = seed("global-a", "global");
+  const runtime = getAgentRuntime(db, config);
+  globalThis.fetch = (async (_url, init) => {
+    const req = JSON.parse(String(init?.body));
+    const pkg = JSON.parse(req.messages[1].content.split("context_package:\n")[1]);
+    return Response.json({ choices: [{ message: { content: JSON.stringify({ tool_calls: [{ name: "memory.consolidation.write", arguments: { expected_version: pkg.expected_version, entries: [{ id: a.id, description: "全局精简入口" }] } }] }) } }], usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 } });
+  }) as typeof fetch;
+  const job = await runtime.runAgent(MEMORY_CONSOLIDATION_AGENT_ID, { memory_context: { scope: "global" }, force: true });
+  expect(job.status).toBe("success");
+  expect(memory.index({ scope: "global" }).markdown).toContain("全局精简入口");
+});

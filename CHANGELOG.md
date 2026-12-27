@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## 0.2.71 (Server) - 2026-12-23
+
+- Redesign the Dashboard overview and sidebar, add memory graph, globe and word-cloud views, and place the update action in the sidebar footer.
+- Add the reconciliation page for summary and matter coverage, pricing gaps and batch jobs. The `runmark-backfill` Skill can compare local history and re-ingest missing sessions without triggering background agents by default.
+- Reduce database work for session lists, project boards, public snapshots and ingest on large installations.
+- Harden SQLite upgrades and rollback. Compatible upgrades can switch code without full database maintenance. Failures during online migration preserve the live database.
+- Tighten automatic memory extraction, reserve space for global memory in the index, and protect agent run details and backfill endpoints with Dashboard authentication.
+
 ## 0.2.61 (Server) - 2026-12-01
 
 - Publish individual project boards to Cloudflare Workers and D1. Manage the destination, credential, sync interval and status from the Dashboard.

@@ -189,6 +189,7 @@ export function verifyPayloads(db: Database, expectedForeignKeys?: { count: numb
     if (!existsSync(path)) throw new Error(`Missing payload shard: ${month}`);
     const shard = new Database(path, { readonly: true });
     try {
+      shard.exec("PRAGMA busy_timeout=5000");
       if ((shard.query("PRAGMA quick_check").get() as any).quick_check !== "ok") throw new Error(`Corrupt shard: ${month}`);
       for (const ref of refs.filter(ref => ref.month === month)) {
         validatePayloadRef(db, ref);

@@ -1,6 +1,7 @@
 {
   "name": "@agent-tracker/server",
-  "version": "0.2.61",
+  "version": "0.2.71",
+  "databaseRollbackMinVersion": "0.2.67",
   "private": true,
   "type": "module",
   "scripts": {

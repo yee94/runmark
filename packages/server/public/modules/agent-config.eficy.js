@@ -1,5 +1,9 @@
 import { component, computed, effect, signal } from 'eficy'
 
+const PanelGlass = globalThis.RunmarkGlass?.PanelGlass || (() => null)
+
+const GlassButton = globalThis.RunmarkGlass?.RunmarkButton || 'button'
+
 const TOOL_CATALOG = [
   { id: 'memory.list', label: '项目记忆查询', scope: 'GET /v1/memories', description: '查询当前项目的记忆元数据，判断是否已有同一事实。' },
   { id: 'memory.read', label: '项目记忆详情', scope: 'GET /v1/memories/:id', description: '读取记忆正文、修订号与来源。' },
@@ -306,8 +310,8 @@ export function createAgentConfigPage(ctx) {
         </label>
         {def.id === 'chat_event' ? (
           <div className="agent-trigger-control agent-trigger-control--compact">
-            <Label>Schedule</Label>
-            <Input value={trigger.schedule || ''} placeholder="session:debounce:5m" onInput={(e) => patchTrigger(def.id, { schedule: e.target.value })} />
+            <Label htmlFor="agent-config-1">Schedule</Label>
+            <Input id="agent-config-1" value={trigger.schedule || ''} placeholder="session:debounce:5m" onInput={(e) => patchTrigger(def.id, { schedule: e.target.value })} />
           </div>
         ) : null}
         {def.id === 'chat_event' ? (
@@ -315,8 +319,8 @@ export function createAgentConfigPage(ctx) {
         ) : null}
         {def.id === 'schedule' ? (
           <div className="agent-trigger-control">
-            <Label>CRON 表达式</Label>
-            <Input value={trigger.cron || ''} placeholder="30 23 * * *" onInput={(e) => patchTrigger(def.id, { cron: e.target.value })} />
+            <Label htmlFor="agent-config-2">CRON 表达式</Label>
+            <Input id="agent-config-2" value={trigger.cron || ''} placeholder="30 23 * * *" onInput={(e) => patchTrigger(def.id, { cron: e.target.value })} />
           </div>
         ) : null}
       </div>
@@ -326,20 +330,21 @@ export function createAgentConfigPage(ctx) {
   const AgentConfigPage = component(() => {
     const agent = selectedAgent.value
     const model = models.value.find((m) => m.id === agent?.model_id) || models.value[0] || {}
-    if (loading.value && !agent) return <div className="mock-page fade-up"><div className="panel-card">Loading agents…</div></div>
-    if (!agent) return <div className="mock-page fade-up"><div className="panel-card">暂无智能体配置</div></div>
+    if (loading.value && !agent) return <div className="mock-page fade-up"><div className="panel-card"><PanelGlass />Loading agents…</div></div>
+    if (!agent) return <div className="mock-page fade-up"><div className="panel-card"><PanelGlass />暂无智能体配置</div></div>
     return (
       <div className="mock-page fade-up">
         <div className="mock-page-head">
           <h2 className="mock-title">智能体配置</h2>
           <div className="mock-head-actions">
-            <button className="mock-action-btn" onClick={() => navigate('agent-runs')}>查看调用记录</button>
-            <button className="mock-action-btn" onClick={() => loadAgents()}>刷新</button>
+            <GlassButton className="mock-action-btn" onClick={() => navigate('agent-runs')}>查看调用记录</GlassButton>
+            <GlassButton className="mock-action-btn" onClick={() => loadAgents()}>刷新</GlassButton>
           </div>
         </div>
 
         <div className="agent-config-layout">
           <aside className="agent-list-panel panel-card">
+            <PanelGlass />
             <div className="compact-list-head">
               <span>智能体</span>
               <small>{agents.value.length}</small>
@@ -348,6 +353,7 @@ export function createAgentConfigPage(ctx) {
           </aside>
 
           <section className="agent-editor panel-card" ref={(el) => { agentEditorEl = el; scheduleSaveBarCheck() }}>
+            <PanelGlass />
             <div className="agent-editor-head">
               <div>
                 <div className="agent-editor-kicker">{agent.label}</div>
@@ -361,8 +367,8 @@ export function createAgentConfigPage(ctx) {
               <div className="agent-setting-block">
                 <h4>模型</h4>
                 <div className="mock-field">
-                  <Label>Model</Label>
-                  <select className="mock-select" value={agent.model_id} onChange={(e) => patchDraft({ model_id: e.target.value })}>
+                  <Label htmlFor="agent-config-3">Model</Label>
+                  <select id="agent-config-3" className="mock-select" value={agent.model_id} onChange={(e) => patchDraft({ model_id: e.target.value })}>
                     {models.value.map((m) => <option key={m.id} value={m.id}>{(m.label || m.model) + ' · ' + (m.purpose || '默认')}</option>)}
                   </select>
                 </div>
@@ -390,12 +396,12 @@ export function createAgentConfigPage(ctx) {
 
             <div className="agent-prompt-grid agent-prompt-grid--wide">
               <div className="mock-field">
-                <Label>Built-in Prompt</Label>
-                <Textarea value={agent.system_prompt || ''} rows={8} className="agent-prompt-textarea" onInput={(e) => patchDraft({ system_prompt: e.target.value })} />
+                <Label htmlFor="agent-config-4">Built-in Prompt</Label>
+                <Textarea id="agent-config-4" value={agent.system_prompt || ''} rows={8} placeholder="输入智能体的职责和工作规则" className="agent-prompt-textarea" onInput={(e) => patchDraft({ system_prompt: e.target.value })} />
               </div>
               <div className="mock-field">
-                <Label>布置任务</Label>
-                <Textarea value={agent.task_brief || ''} rows={8} className="agent-prompt-textarea" onInput={(e) => patchDraft({ task_brief: e.target.value })} />
+                <Label htmlFor="agent-config-5">布置任务</Label>
+                <Textarea id="agent-config-5" value={agent.task_brief || ''} rows={8} placeholder="说明任务目标和预期输出" className="agent-prompt-textarea" onInput={(e) => patchDraft({ task_brief: e.target.value })} />
               </div>
             </div>
 
@@ -404,7 +410,7 @@ export function createAgentConfigPage(ctx) {
               ref={(el) => { saveBarEl = el; scheduleSaveBarCheck() }}
             >
               <span>{message.value || '保存后将更新当前智能体的触发器、Prompt、Tool 授权与任务布置。'}</span>
-              <Button onClick={() => saveAgent()} disabled={saving.value}>{saving.value ? '保存中…' : '保存'}</Button>
+              <GlassButton as={Button} onClick={() => saveAgent()} disabled={saving.value}>{saving.value ? '保存中…' : '保存'}</GlassButton>
             </div>
           </section>
         </div>

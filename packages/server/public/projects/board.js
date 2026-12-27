@@ -927,6 +927,10 @@ function selectProject(id) {
       stamp.after($("connection"));
       document.documentElement.classList.add("yuri-branded-board");
       $("board-header").replaceWith($("yuri-navigation").content.cloneNode(true));
+      for (const link of document.querySelectorAll('link[rel="icon"], link[rel="apple-touch-icon"]')) {
+        link.href = "/projects/yuri/icon.webp";
+        if (link.rel === "icon") link.type = "image/webp";
+      }
     }
     $("footer").textContent = demoBoard ? "演示数据 · 每 5 秒同步一次" : "基于已上报的真实推理与脱敏事项记录，每 5 秒刷新一次";
     if (demoBoard) $("stats-grid-sub").textContent = "演示用量与事项记录";

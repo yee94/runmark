@@ -1,6 +1,8 @@
 import { component, signal, computed, peek, batch } from 'eficy'
 import { marked } from 'marked'
 
+const GlassButton = globalThis.RunmarkGlass?.RunmarkButton || 'button'
+
 marked.setOptions({ gfm: true, breaks: false })
 
 // ─── 更新状态机 ───
@@ -119,6 +121,10 @@ export function createSystemUpdateModule(ctx) {
   const isEnabled = computed(() => checkData.value?.enabled !== false)
   // isInProgress：包含 rolling_back，Dialog 不可关闭
   const isInProgress = computed(() => FRONTEND_ACTIVE_PHASES.has(updatePhase.value))
+  const showSidebarUpdate = computed(() => {
+    const phase = updatePhase.value
+    return isUpdateAvailable.value || FRONTEND_ACTIVE_PHASES.has(phase) || phase === 'success' || phase === 'failed' || phase === 'rolled_back'
+  })
   const phaseInfo = computed(() => UPDATE_PHASES[updatePhase.value] || UPDATE_PHASES.idle)
 
   // ─── 日志追加（只在 phase 变化时调用，避免每 2s 重复） ───
@@ -476,12 +482,13 @@ export function createSystemUpdateModule(ctx) {
     const phase = updatePhase.value
     const info = phaseInfo.value
 
-    if (!isUpdateAvailable.value && !FRONTEND_ACTIVE_PHASES.has(phase) && phase !== 'success' && phase !== 'failed' && phase !== 'rolled_back') return null
+    if (!showSidebarUpdate.value) return null
 
     const latest = latestInfo.value
     const stateClass = FRONTEND_ACTIVE_PHASES.has(phase) ? ' update-sidebar-button--progress'
       : phase === 'success' ? ' update-sidebar-button--success'
       : phase === 'failed' || phase === 'rolled_back' ? ' update-sidebar-button--error'
+      : phase === 'update_available' ? ' update-sidebar-button--available'
       : ''
     const title = phase === 'update_available' ? '发现新版本 v' + (latest?.version || '')
       : phase === 'success' ? '更新成功'
@@ -489,14 +496,13 @@ export function createSystemUpdateModule(ctx) {
       : info.label
 
     return (
-      <button className={'update-sidebar-button' + stateClass} onClick={() => openDialog()} title={title} aria-label={title}>
+      <GlassButton className={'update-sidebar-button' + stateClass} onClick={() => openDialog()} title={title} aria-label={title}>
         {FRONTEND_ACTIVE_PHASES.has(phase) ? <span className="update-sidebar-spinner" /> : (
           <svg viewBox="0 0 24 24" aria-hidden="true">
             <path d="M12 3v11m0 0 4-4m-4 4-4-4M5 17v2h14v-2" />
           </svg>
         )}
-        {phase === 'update_available' ? <span className="update-sidebar-dot" /> : null}
-      </button>
+      </GlassButton>
     )
   })
 
@@ -619,39 +625,39 @@ export function createSystemUpdateModule(ctx) {
           <DialogFooter style={{ gap: '8px', flexWrap: 'wrap', marginTop: 'auto' }}>
             {phase === 'success' ? (
               <>
-                <Button onClick={() => { updateDialogOpen.value = false; location.reload() }}>
+                <GlassButton as={Button} onClick={() => { updateDialogOpen.value = false; location.reload() }}>
                   刷新页面
-                </Button>
+                </GlassButton>
                 <DialogClose asChild>
-                  <Button variant="ghost">关闭</Button>
+                  <GlassButton as={Button} variant="ghost">关闭</GlassButton>
                 </DialogClose>
               </>
             ) : phase === 'failed' || phase === 'rolled_back' ? (
               <>
-                <Button variant="outline" onClick={() => resetUpdate()}>
+                <GlassButton as={Button} variant="outline" onClick={() => resetUpdate()}>
                   重新检查
-                </Button>
+                </GlassButton>
                 <DialogClose asChild>
-                  <Button variant="ghost">关闭</Button>
+                  <GlassButton as={Button} variant="ghost">关闭</GlassButton>
                 </DialogClose>
               </>
             ) : inProgress ? (
               // 进行中（含 rolling_back）：禁用关闭
-              <Button variant="ghost" disabled>
+              <GlassButton as={Button} variant="ghost" disabled>
                 {phase === 'rolling_back' ? '回滚中，请稍候…' : '更新中，请稍候…'}
-              </Button>
+              </GlassButton>
             ) : phase === 'update_available' ? (
               <>
-                <Button onClick={() => startUpdate()}>
+                <GlassButton as={Button} onClick={() => startUpdate()}>
                   立即更新
-                </Button>
+                </GlassButton>
                 <DialogClose asChild>
-                  <Button variant="ghost">稍后再说</Button>
+                  <GlassButton as={Button} variant="ghost">稍后再说</GlassButton>
                 </DialogClose>
               </>
             ) : (
               <DialogClose asChild>
-                <Button variant="ghost">关闭</Button>
+                <GlassButton as={Button} variant="ghost">关闭</GlassButton>
               </DialogClose>
             )}
           </DialogFooter>
@@ -669,6 +675,7 @@ export function createSystemUpdateModule(ctx) {
     currentVersion,
     latestInfo,
     isInProgress,
+    showSidebarUpdate,
     // 方法
     initialCheck,
     openDialog,

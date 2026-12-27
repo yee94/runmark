@@ -148,7 +148,7 @@ export function createMemoryClient(
         if (action === "update" || action === "forget") {
           let record: { scope: string; agent_key: string } | undefined;
           try {
-            record = await request(ctx.sessionID, `/${encodeURIComponent(String(id))}`, "GET", { view: "effective", agent_key: agentKey }, ctx.signal) as typeof record;
+            record = await request(ctx.sessionID, `/${encodeURIComponent(String(id))}`, "GET", { view: "effective", agent_key: agentKey, usage: "inspect" }, ctx.signal) as typeof record;
           } catch (error) {
             if (!String(error).includes("Memory API 410:")) throw error;
             let cursor: string | undefined;

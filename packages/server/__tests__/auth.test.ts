@@ -61,6 +61,11 @@ describe("dashboard auth", () => {
     expect(res.status).toBe(401);
   });
 
+  it("agent run detail and retry require auth", async () => {
+    expect((await app.request("/v1/agent-runs/job-1")).status).toBe(401);
+    expect((await app.request("/v1/agent-runs/job-1/retry", { method: "POST" })).status).toBe(401);
+  });
+
   it("X-API-Key still works for read API", async () => {
     const res = await app.request("/v1/stats/summary", {
       headers: { "X-API-Key": "test-secret-key" },

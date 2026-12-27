@@ -17,6 +17,7 @@ import type { PublicStatsConfig, PublicStatsScope } from "../config";
 import { groupModelSources } from "./model-stats";
 import { publicBoardWorkflow } from "./public-board-workflow";
 import { ProjectBoard } from "./project-board";
+import { usageReady } from "./usage-cache";
 import { normalizeRepositoryRemote } from "./repository";
 import { beijingDateExpr, beijingDateStart, beijingParts } from "./stats";
 
@@ -311,9 +312,11 @@ export class PublicStatsService {
     const board = new ProjectBoard(this.db);
     const project = board.metricsProject(boardId, (remote) => repositoryKey(remote) === this.repository);
     if (!project) return true;
+    // 在网络请求前统一取数，避免发送期间项目归属发生变化。预热期间仍逐段让出事件循环。
+    const snapshots = usageReady(this.db) ? board.metricsForRanges(project, PUBLIC_BOARD_RANGES, now) : undefined;
     for (const range of PUBLIC_BOARD_RANGES) {
       await setImmediate();
-      const { stats, live, cumulative, heatmap, models } = board.metricsSnapshot(project, range, now);
+      const { stats, live, cumulative, heatmap, models } = snapshots?.get(range) ?? board.metricsSnapshot(project, range, now);
       const { tokens, turns, usd, cny } = stats;
       const { days, sessions, tool_calls, lines_changed, done_matters, total_matters } = cumulative;
       const metrics: PublicBoardMetrics = {

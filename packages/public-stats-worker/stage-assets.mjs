@@ -3,6 +3,7 @@ import { copyFile, mkdir } from "node:fs/promises";
 const source = new URL("../server/public/", import.meta.url);
 const destination = new URL("./dist/", import.meta.url);
 const files = [
+  "favicon.ico", "apple-touch-icon.png",
   "projects/index.html", "projects/board.css", "projects/board.js",
   "projects/yuri/icon.webp", "projects/yuri/wordmark.svg", "projects/yuri/header.css",
   "modules/model-format.js", "modules/model-icons.js",

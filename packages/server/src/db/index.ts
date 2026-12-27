@@ -304,7 +304,12 @@ function migrateSchema(db: Database): void {
   const exists = db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='sessions'").get();
   if (!exists) return;
   db.exec("CREATE INDEX IF NOT EXISTS idx_sessions_parent_session_id ON sessions(parent_session_id)");
-  backfillSessionModelsFromTurns(db);
+  db.transaction(() => {
+    const migration = "backfill_session_models";
+    if (db.query("SELECT 1 FROM schema_migrations WHERE name = ?").get(migration)) return;
+    backfillSessionModelsFromTurns(db);
+    db.query("INSERT INTO schema_migrations (name) VALUES (?)").run(migration);
+  }).immediate();
 }
 
 /**
@@ -320,15 +325,12 @@ function backfillSessionModelsFromTurns(db: Database): void {
         WHERE t.session_id = s.id AND t.model IS NOT NULL AND TRIM(t.model) != ''
       ) AS turn_models
     FROM sessions s
-    WHERE EXISTS (
-      SELECT 1 FROM turns t
-      WHERE t.session_id = s.id AND t.model IS NOT NULL AND TRIM(t.model) != ''
-    )
+    WHERE INSTR(COALESCE(s.model, ''), ',') = 0
   `).all() as Array<{ id: string; model: string | null; turn_models: string | null }>;
 
   const update = db.query("UPDATE sessions SET model = $model WHERE id = $id");
   for (const row of rows) {
-    if (row.model && String(row.model).includes(",")) continue;
+    if (!row.turn_models) continue;
     const merged = mergeSessionModels(row.model, row.turn_models);
     if (!merged || merged === (row.model || null)) continue;
     // 仅当 turns 里确实有多个不同模型时才回写，避免无意义 UPDATE

@@ -35,6 +35,10 @@ export interface IngestSessionEvent {
   request_count?: number;
   /** Set on session.idle */
   ended_at?: string;
+  /** 会话真实开始时间（历史补报时仅在早于现有 started_at 时采纳） */
+  started_at?: string;
+  /** 事件时间（session.created 缺 started_at 时可作为回退） */
+  created_at?: string;
   /** OpenCode session.parentID — subagent 指向父会话 */
   parent_session_id?: string;
   /** OpenCode session.cost 累计值，用于校准 subagent 等 turn.cost 为 0 的场景 */
@@ -126,6 +130,8 @@ export function parseClientId(value: unknown): string | undefined {
 
 export interface IngestBatchRequest {
   events: IngestEvent[];
+  /** 历史补报可置为 true，避免批量灌库触发实时 Agent / Cursor 调度风暴 */
+  skip_agents?: boolean;
 }
 
 // ============================================================================
@@ -580,6 +586,18 @@ function findPricing(
   }
 
   return undefined;
+}
+
+/**
+ * 该 provider/model 是否有定价条目（含显式 0 价的免费模型）。
+ * 供缺口检测区分「无价」与「免费」——两者 computeCost 都是 0。
+ */
+export function hasPricing(
+  provider: string,
+  model: string,
+  pricingTable: ModelPricing[] = DEFAULT_PRICING,
+): boolean {
+  return findPricing(provider, model, pricingTable) !== undefined;
 }
 
 /**

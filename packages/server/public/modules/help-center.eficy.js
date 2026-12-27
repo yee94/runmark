@@ -1,6 +1,8 @@
 import { component, computed, effect, signal } from 'eficy'
 import { marked } from 'marked'
 
+const PanelGlass = globalThis.RunmarkGlass?.PanelGlass || (() => null)
+
 marked.setOptions({ gfm: true, breaks: false })
 
 const ARTICLES = [
@@ -216,11 +218,14 @@ export function createHelpCenterPage(ctx) {
   const ArticleNavRow = component(({ article }) => {
     const active = selectedArticle.value.id === article.id
     return (
-      <button className={'help-nav-row' + (active ? ' help-nav-row--active' : '')} onClick={() => selectArticle(article)}>
-        <span>
-          <b>{article.title}</b>
-          <small>{article.summary}</small>
-        </span>
+      <button
+        type="button"
+        className={'help-nav-row' + (active ? ' help-nav-row--active' : '')}
+        aria-current={active ? 'page' : undefined}
+        onClick={() => selectArticle(article)}
+      >
+        <b>{article.title}</b>
+        <small>{article.summary}</small>
       </button>
     )
   })
@@ -239,6 +244,7 @@ export function createHelpCenterPage(ctx) {
 
         <div className="help-layout">
           <aside className="help-nav panel-card">
+            <PanelGlass />
             <SectionTitle title="文章" subtitle="安装与配置" />
             <div className="help-nav-list">
               {ARTICLES.map((item) => <ArticleNavRow key={item.id} article={item} />)}
@@ -246,6 +252,7 @@ export function createHelpCenterPage(ctx) {
           </aside>
 
           <article className="help-article panel-card">
+            <PanelGlass />
             <div className="help-article-head">
               <div>
                 <div className="agent-editor-kicker">{article.eyebrow}</div>

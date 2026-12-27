@@ -13,6 +13,13 @@ import { costService } from "./cost";
 import { enrichForkSessionMetadata, parseSessionMetadataJson } from "./fork";
 import { ingestWithProvenance, type SourcedEvent, type AppliedIngestResult } from "./provenance";
 
+/** 规范化有效 ISO 时间戳，非法值返回 null */
+function validIsoTimestamp(value: string | null | undefined): string | null {
+  if (typeof value !== "string" || !value.trim()) return null;
+  const ms = Date.parse(value);
+  return Number.isFinite(ms) ? new Date(ms).toISOString() : null;
+}
+
 /** 采集没取到模型名时的占位串，不是真实模型 */
 export function isPlaceholderModel(model: string | null | undefined): boolean {
   const name = String(model || "").trim().toLowerCase();
@@ -75,12 +82,25 @@ class IngestService {
         worktree = COALESCE($worktree, worktree),
         directory = COALESCE($directory, directory),
         parent_session_id = COALESCE($parent_session_id, parent_session_id),
+        started_at = CASE
+          WHEN $started_at IS NOT NULL AND $started_at < started_at THEN $started_at
+          ELSE started_at
+        END,
         metadata = COALESCE($metadata, metadata)
       WHERE id = $id
     `);
 
     const endSessionStmt = db.query(`
-      UPDATE sessions SET ended_at = $ended_at, request_count = COALESCE($request_count, request_count) WHERE id = $id
+      UPDATE sessions SET
+        ended_at = CASE
+          WHEN $ended_at IS NOT NULL AND (ended_at IS NULL OR $ended_at > ended_at) THEN $ended_at
+          ELSE ended_at
+        END,
+        request_count = CASE
+          WHEN $request_count IS NOT NULL AND $request_count > request_count THEN $request_count
+          ELSE request_count
+        END
+      WHERE id = $id
     `);
 
     const syncSessionTotalsStmt = db.query(`
@@ -138,6 +158,7 @@ class IngestService {
             // OpenCode SmartFetch 临时会话：与 OpenChamber 一致，不入库
             if (isHiddenSessionTitle(e.title)) break;
             const now = new Date().toISOString();
+            const incomingStartedAt = validIsoTimestamp(e.started_at) ?? validIsoTimestamp(e.created_at);
             const forkMeta = enrichForkSessionMetadata(
               db,
               e.session_id,
@@ -159,7 +180,7 @@ class IngestService {
               $worktree: e.worktree ?? null,
               $directory: e.directory ?? null,
               $parent_session_id: e.parent_session_id ?? null,
-              $started_at: now,
+              $started_at: incomingStartedAt ?? now,
               $metadata: metadataJson,
             });
             updateSessionStmt.run({
@@ -175,6 +196,7 @@ class IngestService {
               $worktree: e.worktree ?? null,
               $directory: e.directory ?? null,
               $parent_session_id: e.parent_session_id ?? null,
+              $started_at: incomingStartedAt,
               $metadata: metadataJson,
             });
             // model 单独去重追加（逗号分隔），避免 COALESCE 只保留首个模型
@@ -216,7 +238,7 @@ class IngestService {
             });
             endSessionStmt.run({
               $id: e.session_id,
-              $ended_at: e.ended_at ?? new Date().toISOString(),
+              $ended_at: validIsoTimestamp(e.ended_at) ?? validIsoTimestamp(e.created_at) ?? new Date().toISOString(),
               $request_count: e.request_count ?? null,
             });
             if (
@@ -558,6 +580,7 @@ class IngestService {
     },
   ): void {
     const existing = db.query("SELECT 1 FROM sessions WHERE id = $id").get({ $id: sessionId });
+    const validStartedAt = validIsoTimestamp(hints?.started_at);
     if (existing) {
       if (!hints) return;
       db.query(`
@@ -576,6 +599,10 @@ class IngestService {
           worktree = COALESCE($worktree, worktree),
           directory = COALESCE($directory, directory),
           parent_session_id = COALESCE($parent_session_id, parent_session_id),
+          started_at = CASE
+            WHEN $started_at IS NOT NULL AND $started_at < started_at THEN $started_at
+            ELSE started_at
+          END,
           metadata = COALESCE($metadata, metadata)
         WHERE id = $id
       `).run({
@@ -591,6 +618,7 @@ class IngestService {
         $worktree: hints.worktree ?? null,
         $directory: hints.directory ?? null,
         $parent_session_id: hints.parent_session_id ?? null,
+        $started_at: validStartedAt,
         $metadata: hints.metadata ?? null,
       });
       // turn / message 上报的 model 去重追加进 sessions.model
@@ -598,7 +626,7 @@ class IngestService {
       return;
     }
 
-    const now = hints?.started_at ?? new Date().toISOString();
+    const now = validStartedAt ?? new Date().toISOString();
     db.query(`
       INSERT INTO sessions
       (id, agent, title, provider, model, project_name, repo_url, branch, user_email, hostname, worktree, directory, parent_session_id, started_at, request_count, total_input_tokens, total_output_tokens, total_tokens, total_cost_usd, metadata)

@@ -69,26 +69,26 @@ function changedSessionEvents(db: Database, ids: string[]): IngestEvent[] {
 }
 
 function linkExactCalls(db: Database, sessionId: string, traceId?: string): void {
-  if (traceId === undefined && !active(db, sessionId)) return;
-  const candidates = db.query(`SELECT DISTINCT trace_id, span_id FROM ingest_events
-    WHERE source = 'otlp' AND native_turn_id IS NULL AND json_extract(event_json, '$.otlp.magpieOpenCode') = 1
-    AND (? IS NULL OR trace_id = ?)`).all(traceId ?? null, traceId ?? null) as Array<{ trace_id: string; span_id: string }>;
-  if (!candidates.length) return;
-  const spansByTrace = new Map<string, Set<string>>();
-  for (const candidate of candidates) {
-    if (!spansByTrace.has(candidate.trace_id)) spansByTrace.set(candidate.trace_id, new Set());
-    spansByTrace.get(candidate.trace_id)!.add(candidate.span_id);
-  }
+  if (traceId === undefined && (!active(db, sessionId) || !db.query("SELECT 1 FROM ingest_events WHERE source = 'otlp' LIMIT 1").get())) return;
+  // 原生事件从本会话的用户消息推导 trace，只查对应的 span。网关先到或后到都使用相同的精确匹配规则。
+  const candidates = db.query<{ span_id: string }, [string]>(`SELECT span_id FROM ingest_events INDEXED BY idx_ingest_events_trace
+    WHERE trace_id = ? AND source = 'otlp' AND native_turn_id IS NULL AND json_extract(event_json, '$.otlp.magpieOpenCode') = 1`);
+  const pending = (trace: string) => new Set(candidates.all(trace).map(row => row.span_id));
+  const incoming = traceId === undefined ? undefined : pending(traceId);
+  if (incoming?.size === 0) return;
   const users = db.query(`SELECT DISTINCT e.session_id, json_extract(e.event_json, '$.message_id') AS id
     FROM ingest_events e JOIN native_sessions n ON n.session_id = e.session_id AND n.confirmed = 1 AND n.active = 1
     WHERE e.source = 'native' AND json_extract(e.event_json, '$.type') = 'message'
-    AND json_extract(e.event_json, '$.role') = 'user' AND (? IS NULL OR e.session_id = ?)`)
-    .all(traceId === undefined ? sessionId : null, traceId === undefined ? sessionId : null) as Array<{ session_id: string; id: string }>;
+    AND json_extract(e.event_json, '$.role') = 'user' ${traceId === undefined ? "AND e.session_id = ?" : ""}`)
+    .all(...(traceId === undefined ? [sessionId] : [])) as Array<{ session_id: string; id: string }>;
+  const traces = new Set(traceId === undefined ? [] : [traceId]);
   for (const user of users) {
     const parts = ["opencode", user.session_id, user.id];
     const trace = createHash("sha256").update(parts.join("\0")).digest("hex").slice(0, 32);
-    const spans = spansByTrace.get(trace);
-    if (!spans) continue;
+    if (traceId !== undefined && trace !== traceId) continue;
+    const spans = incoming ?? pending(trace);
+    if (!spans.size) continue;
+    traces.add(trace);
     const turns = db.query(`SELECT DISTINCT t.id, t.message_id FROM turns t JOIN ingest_events e
       ON e.source = 'native' AND e.session_id = t.session_id AND e.event_key = 'turn:' || t.id
       WHERE t.session_id = ? AND t.total_tokens > 0 AND t.error IS NULL`).all(user.session_id) as Array<{ id: string; message_id: string | null }>;
@@ -100,7 +100,7 @@ function linkExactCalls(db: Database, sessionId: string, traceId?: string): void
         .run(user.session_id, turn.id, trace, span);
     }
   }
-  for (const trace of spansByTrace.keys()) db.query(`UPDATE ingest_events SET linked_session = (
+  for (const trace of traces) db.query(`UPDATE ingest_events INDEXED BY idx_ingest_events_trace SET linked_session = (
       SELECT e.linked_session FROM ingest_events e WHERE e.source = 'otlp'
       AND e.trace_id = ingest_events.trace_id AND e.native_turn_id IS NOT NULL LIMIT 1)
     WHERE source = 'otlp' AND native_turn_id IS NULL AND json_extract(event_json, '$.otlp.magpieOpenCode') = 1
@@ -116,12 +116,19 @@ function active(db: Database, sessionId: string | undefined): boolean {
 function reconcile(db: Database, sessionId: string, traceId?: string, initialSession?: string): string[] {
   const changed = new Set<string>();
   const params = { $session: sessionId, $trace: traceId ?? null };
-  const scope = "(e.session_id = $session OR e.linked_session = $session OR e.trace_id = $trace)";
-  const projections = db.query(`SELECT DISTINCT p.* FROM otlp_projections p
-    JOIN ingest_events e ON e.source = 'otlp' AND e.event_key = p.event_key
-    JOIN native_sessions n ON n.session_id = e.linked_session
-    WHERE n.confirmed = 1 AND n.active = 1 AND ${scope}`).all(params) as Array<{ event_key: string; session_id: string; kind: string; entity_id: string }>;
-  const touched = new Set<string>();
+  // 分别走会话、关联会话和 trace 索引；没有可撤回投影的关联也需要恢复原生快照。
+  const links = db.query(`WITH scoped AS (
+      SELECT event_key, linked_session FROM ingest_events INDEXED BY idx_ingest_events_session WHERE source = 'otlp' AND session_id = $session
+      UNION SELECT event_key, linked_session FROM ingest_events INDEXED BY idx_ingest_events_link WHERE source = 'otlp' AND linked_session = $session
+      UNION SELECT event_key, linked_session FROM ingest_events INDEXED BY idx_ingest_events_trace WHERE source = 'otlp' AND trace_id = $trace
+    )
+    SELECT scoped.linked_session, p.* FROM scoped
+    JOIN native_sessions n ON n.session_id = scoped.linked_session AND n.confirmed = 1 AND n.active = 1
+    LEFT JOIN otlp_projections p ON p.event_key = scoped.event_key`).all(params) as Array<{
+      linked_session: string; event_key: string | null; session_id: string; kind: string; entity_id: string;
+    }>;
+  const touched = new Set(links.map(row => row.linked_session));
+  const projections = [...new Map(links.filter(row => row.event_key !== null).map(row => [row.event_key, row])).values()];
   for (const p of projections) {
     if (p.kind === "sessions") continue;
     const column = p.kind === "tool_calls" ? "call_id" : "id";
@@ -135,8 +142,6 @@ function reconcile(db: Database, sessionId: string, traceId?: string, initialSes
     if (!hasNative && !hasContent) db.query("DELETE FROM sessions WHERE id = ?").run(p.session_id);
     if (hasNative || !hasContent) db.query("DELETE FROM otlp_projections WHERE event_key = ?").run(p.event_key);
   }
-  for (const row of db.query(`SELECT session_id FROM native_sessions n WHERE confirmed = 1 AND active = 1
-    AND EXISTS (SELECT 1 FROM ingest_events e WHERE e.source = 'otlp' AND e.linked_session = n.session_id AND ${scope})`).all(params) as Array<{ session_id: string }>) touched.add(row.session_id);
   for (const id of touched) {
     const before = id === sessionId && initialSession !== undefined ? initialSession
       : JSON.stringify(db.query("SELECT * FROM sessions WHERE id = ?").get(id));

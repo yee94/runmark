@@ -107,8 +107,13 @@ export function createApp(config?: ServerConfig) {
   app.use("/v1/agents", authGuard);
   app.use("/v1/agents/*", authGuard);
   app.use("/v1/agent-runs", authGuard);
+  app.use("/v1/agent-runs/*", authGuard);
   app.use("/v1/matters", authGuard);
   app.use("/v1/matters/*", authGuard);
+  app.use("/v1/backfill", authGuard);
+  app.use("/v1/backfill/*", authGuard);
+  app.use("/v1/reconcile", authGuard);
+  app.use("/v1/reconcile/*", authGuard);
   const projectBoardGuard = requireAuth(cfg, validKeys, false);
   const projectBoardAccess = async (c: Parameters<typeof projectBoardGuard>[0], next: Parameters<typeof projectBoardGuard>[1]) => {
     const pathname = new URL(c.req.url).pathname;
@@ -207,8 +212,10 @@ export function createApp(config?: ServerConfig) {
   app.get("/health", (c) => c.json({ status: "ok", version: getServerVersion() }));
 
   function staticContentType(relativePath: string): string | undefined {
+    if (relativePath.endsWith(".ico")) return "image/x-icon";
     if (relativePath.endsWith(".svg")) return "image/svg+xml";
     if (relativePath.endsWith(".png")) return "image/png";
+    if (relativePath.endsWith(".webp")) return "image/webp";
     if (relativePath.endsWith(".html")) return "text/html; charset=utf-8";
     if (relativePath.endsWith(".js")) return "application/javascript; charset=utf-8";
     if (relativePath.endsWith(".css")) return "text/css; charset=utf-8";

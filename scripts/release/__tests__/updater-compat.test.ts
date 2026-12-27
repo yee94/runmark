@@ -6,18 +6,22 @@ import { spawnSync } from "node:child_process";
 
 const helpers = readFileSync(join(import.meta.dir, "../../../deploy/runmark-update.sh"), "utf8").split("# ---- config ----")[0];
 
-for (const relative of [false, true]) {
-  test(`failed updater exit restores code and data with ${relative ? "relative" : "absolute"} RUNMARK_DB_PATH`, () => {
+for (const { relative, missingSnapshot } of [
+  { relative: false, missingSnapshot: false },
+  { relative: true, missingSnapshot: false },
+  { relative: true, missingSnapshot: true },
+]) {
+  test(`rollback with ${relative ? "relative" : "absolute"} RUNMARK_DB_PATH and ${missingSnapshot ? "missing" : "available"} snapshot`, () => {
     const dir = mkdtempSync(join(tmpdir(), "runmark-rollback-"));
     try {
       for (const folder of ["app", "backup/code", "backup/data", "bin", "staging"]) mkdirSync(join(dir, folder), { recursive: true });
       const db = join(dir, "app", "main.db");
       writeFileSync(db, "new database");
-      writeFileSync(join(dir, "backup/data/main.db"), "old database");
+      if (!missingSnapshot) writeFileSync(join(dir, "backup/data/main.db"), "old database");
       writeFileSync(join(dir, "app/version"), "new code");
       writeFileSync(join(dir, "backup/code/version"), "old code");
       writeFileSync(join(dir, "app/.env"), `RUNMARK_DB_PATH=${relative ? "main.db" : db}\nAGENT_TRACKER_PORT=3456\n`);
-      for (const [name, body] of Object.entries({ systemctl: "exit 0", sleep: "exit 0", curl: "echo '{\"status\":\"ok\"}'" })) {
+      for (const [name, body] of Object.entries({ systemctl: '[ "$1" != is-active ]', curl: "echo '{\"status\":\"ok\"}'" })) {
         writeFileSync(join(dir, "bin", name), `#!/bin/bash\n${body}\n`, { mode: 0o755 });
       }
       const result = spawnSync("bash", ["-c", `${helpers}
@@ -31,15 +35,25 @@ BACKUP_PATH="$PWD/backup"
 EXPECTED_VERSION=1.0.1
 UPDATE_STARTED_AT=rehearsal
 CURRENT_PHASE=health_check
+HEALTH_TIMEOUT=5
+HEALTH_POLL_INTERVAL=2
 ROLLBACK_NEEDED=true
 SERVICE_WAS_STOPPED=true
 trap on_exit EXIT
 exit 23
 `], { cwd: dir, env: { ...process.env, PATH: `${join(dir, "bin")}:${process.env.PATH}` } });
       expect(result.status, result.stderr?.toString()).toBe(23);
+      if (missingSnapshot) {
+        expect(JSON.parse(readFileSync(join(dir, "state.json"), "utf8")).phase).toBe("failed");
+        expect(readFileSync(db, "utf8")).toBe("new database");
+        expect(readFileSync(join(dir, "app/version"), "utf8")).toBe("new code");
+        return;
+      }
       expect(JSON.parse(readFileSync(join(dir, "state.json"), "utf8")).phase).toBe("rolled_back");
       expect(readFileSync(db, "utf8")).toBe("old database");
       expect(readFileSync(join(dir, "app/version"), "utf8")).toBe("old code");
+      const recovery = readFileSync(join(dir, "update.log"), "utf8").match(/Previous database files preserved in (.+)/)?.[1];
+      expect(readFileSync(join(recovery!, "original.db"), "utf8")).toBe("new database");
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 }

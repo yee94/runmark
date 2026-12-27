@@ -35,18 +35,21 @@ function main() {
   let db = new Database(path, readOnly ? { readonly: true } : { readwrite: true });
   if (readOnly) {
     try {
+      db.exec("PRAGMA busy_timeout=5000");
       db.query("SELECT 1 FROM sqlite_master LIMIT 1").get();
     } catch (error) {
       db.close();
       if ((error as { code?: string }).code !== "SQLITE_CANTOPEN") throw error;
       // WAL 数据库没有侧文件时，部分 SQLite 只读连接无法建立共享内存。
       db = new Database(path, { readwrite: true });
-      try { db.query("SELECT 1 FROM sqlite_master LIMIT 1").get(); }
-      catch (retryError) { db.close(); throw retryError; }
+      try {
+        db.exec("PRAGMA busy_timeout=5000");
+        db.query("SELECT 1 FROM sqlite_master LIMIT 1").get();
+      } catch (retryError) { db.close(); throw retryError; }
     }
   }
   try {
-    db.exec("PRAGMA busy_timeout=5000");
+    if (!readOnly) db.exec("PRAGMA busy_timeout=5000");
     const batchSize = positive("--batch-size", 500);
     switch (command) {
       case "enable":

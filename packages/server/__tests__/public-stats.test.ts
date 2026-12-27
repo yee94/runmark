@@ -7,6 +7,7 @@ import { initializeDatabase } from "../src/db";
 import { ProjectBoard } from "../src/services/project-board";
 import { ProjectBoardPublications } from "../src/services/project-board-publications";
 import { PublicStatsService } from "../src/services/public-stats";
+import { warmUsageCache } from "../src/services/usage-cache";
 
 const EXPECTED_DATE = "2026-04-29";
 const TIME = "2026-04-29T08:30:00.000Z";
@@ -96,10 +97,11 @@ describe("公网用量统计", () => {
     expect(sent).toEqual([]);
   });
 
-  test("公开实况只计入仓库匹配的根会话和子会话", async () => {
+  test.each([false, true])("公开实况只计入仓库匹配的根会话和子会话（预热=%s）", async (warm) => {
     const repo = "https://github.com/example/demo-project";
     const root = session(repo);
     turns(root, 100_000);
+    if (warm) await warmUsageCache(db);
     turns(session("git@github.com:example/demo-project.git", "opencode", root), 50_000);
     turns(session(EXTERNAL_REPO, "opencode", root), 900_000);
     turns(session(null, "opencode", root), 2_000_000);

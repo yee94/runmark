@@ -73,6 +73,39 @@ resolve_db_path() {
   [ "${db_path:0:1}" != "/" ] && echo "$APP_ROOT/$db_path" || echo "$db_path"
 }
 
+sqlite_with_timeout() { sqlite3 -cmd '.timeout 5000' "$@" 2>>"$LOG_FILE"; }
+
+sync_app_files() {
+  local db_file app_dir db_dir relative
+  local -a excludes=(--exclude '.env' --exclude '.env.local' --exclude 'packages/server/data/' --exclude '.runmark-recovery.*/' --exclude '.git' --exclude '*.log')
+  db_file=$(resolve_db_path) || return 1
+  app_dir=$(cd "$APP_ROOT" && pwd -P) || return 1
+  db_dir=$(cd "$(dirname "$db_file")" && pwd -P) || return 1
+  db_file="$db_dir/$(basename "$db_file")"
+  if [[ "$db_file" == "$app_dir/"* ]]; then
+    relative="/${db_file#"$app_dir/"}"
+    excludes+=(--exclude "$relative" --exclude "$relative-wal" --exclude "$relative-shm" --exclude "$relative.payloads/")
+  fi
+  rsync -a "${excludes[@]}" "$@"
+}
+
+can_rollback_code_only() {
+  "$BUN_BIN" -e '
+    const [file, current, expected] = process.argv.slice(1);
+    const { version, databaseRollbackMinVersion: minimum } = require(file);
+    const stable = /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/;
+    if (version !== expected || ![current, version, minimum].every(value => typeof value === "string" && stable.test(value))) process.exit(1);
+    function compare(a, b) {
+      const left = a.split(".").map(BigInt), right = b.split(".").map(BigInt);
+      for (let i = 0; i < left.length; i++) {
+        if (left[i] !== right[i]) return left[i] < right[i] ? -1 : 1;
+      }
+      return 0;
+    }
+    process.exit(compare(current, minimum) >= 0 && compare(current, version) < 0 ? 0 : 1);
+  ' "$STAGING_APP/packages/server/package.json" "$CURRENT_VERSION" "$EXPECTED_VERSION"
+}
+
 snapshot_database() {
   local db_dir snapshot integrity probe mode
   DB_FILE=$(resolve_db_path); db_dir=$(dirname "$DB_FILE")
@@ -83,21 +116,21 @@ snapshot_database() {
   mkdir -p "$BACKUP_PATH/data"
   snapshot="$BACKUP_PATH/data/$(basename "$DB_FILE")"
   local catalog monthly
-  catalog=$(sqlite3 -readonly "$DB_FILE" "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='payload_storage';")
+  catalog=$(sqlite_with_timeout -readonly "$DB_FILE" "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='payload_storage';") || { log ERROR "Could not read SQLite storage catalog"; return 1; }
   if [ "$catalog" = 1 ]; then
-    monthly=$(sqlite3 -readonly "$DB_FILE" "SELECT (SELECT enabled FROM payload_storage WHERE id=1) + (SELECT COUNT(*) FROM payload_refs);")
+    monthly=$(sqlite_with_timeout -readonly "$DB_FILE" "SELECT (SELECT enabled FROM payload_storage WHERE id=1) + (SELECT COUNT(*) FROM payload_refs);") || { log ERROR "Could not read SQLite monthly storage state"; return 1; }
     if [ "$monthly" -gt 0 ] && [ ! -f "$STAGING_APP/scripts/sqlite-storage.ts" ]; then
       log ERROR "Target release cannot read monthly storage; run inline before downgrading"; return 1
     fi
   fi
   if [ -f "$STAGING_APP/scripts/sqlite-storage.ts" ]; then
       log INFO "Backing up storage and foreign key baseline with shared immutable objects"
-      "$BUN_BIN" "$STAGING_APP/scripts/sqlite-storage.ts" backup --db "$DB_FILE" --out "$BACKUP_DIR/storage" > "$BACKUP_PATH/storage-backup.json" || return 1
+      "$BUN_BIN" "$STAGING_APP/scripts/sqlite-storage.ts" backup --db "$DB_FILE" --out "$BACKUP_DIR/storage" > "$BACKUP_PATH/storage-backup.json" 2>>"$LOG_FILE" || return 1
       local object
       object=$("$BUN_BIN" -e 'const fs=require("fs"),p=require("path"),r=JSON.parse(fs.readFileSync(process.argv[1],"utf8")),m=JSON.parse(fs.readFileSync(r.manifest,"utf8"));process.stdout.write(p.join(p.dirname(p.dirname(r.manifest)),"objects",m.main.hash+".db"))' "$BACKUP_PATH/storage-backup.json") || return 1
       ln "$object" "$snapshot" 2>/dev/null || cp --reflink=auto "$object" "$snapshot" || return 1
-      DB_SNAPSHOT_SESSIONS=$(sqlite3 -readonly "$snapshot" "SELECT COUNT(*) FROM sessions;")
-      DB_SNAPSHOT_TURNS=$(sqlite3 -readonly "$snapshot" "SELECT COUNT(*) FROM turns;")
+      DB_SNAPSHOT_SESSIONS=$(sqlite_with_timeout -readonly "$snapshot" "SELECT COUNT(*) FROM sessions;") || return 1
+      DB_SNAPSHOT_TURNS=$(sqlite_with_timeout -readonly "$snapshot" "SELECT COUNT(*) FROM turns;") || return 1
       return 0
   fi
   log INFO "Creating consistent DB snapshot"
@@ -112,13 +145,13 @@ snapshot_database() {
     rm -f "$probe"
     [ "$mode" != reflink ] || { log ERROR "Filesystem does not support reflink"; return 1; }
     log INFO "Using portable SQLite online backup"
-    sqlite3 "$DB_FILE" ".backup '$snapshot'" 2>>"$LOG_FILE" || { log ERROR "SQLite snapshot failed"; return 1; }
+    sqlite_with_timeout "$DB_FILE" ".backup '$snapshot'" || { log ERROR "SQLite snapshot failed"; return 1; }
   fi
   [ -s "$snapshot" ] || { log ERROR "SQLite snapshot is empty"; return 1; }
-  integrity=$(sqlite3 -readonly "$snapshot" "PRAGMA integrity_check;" 2>>"$LOG_FILE" || true)
+  integrity=$(sqlite_with_timeout -readonly "$snapshot" "PRAGMA integrity_check;" || true)
   [ "$integrity" = "ok" ] || { log ERROR "SQLite snapshot integrity check failed"; return 1; }
-  DB_SNAPSHOT_SESSIONS=$(sqlite3 -readonly "$snapshot" "SELECT COUNT(*) FROM sessions;" 2>>"$LOG_FILE" || true)
-  DB_SNAPSHOT_TURNS=$(sqlite3 -readonly "$snapshot" "SELECT COUNT(*) FROM turns;" 2>>"$LOG_FILE" || true)
+  DB_SNAPSHOT_SESSIONS=$(sqlite_with_timeout -readonly "$snapshot" "SELECT COUNT(*) FROM sessions;" || true)
+  DB_SNAPSHOT_TURNS=$(sqlite_with_timeout -readonly "$snapshot" "SELECT COUNT(*) FROM turns;" || true)
   [[ "$DB_SNAPSHOT_SESSIONS" =~ ^[0-9]+$ && "$DB_SNAPSHOT_TURNS" =~ ^[0-9]+$ ]] || { log ERROR "SQLite snapshot record count failed"; return 1; }
   log INFO "DB snapshot complete: ${snapshot}"
 }
@@ -134,10 +167,10 @@ verify_database_after_update() {
     fi
     "$BUN_BIN" "$APP_ROOT/scripts/sqlite-storage.ts" verify --db "$DB_FILE" "${baseline[@]}" >> "$LOG_FILE" 2>&1 || { log ERROR "Monthly storage verification failed"; return 1; }
   fi
-  integrity=$(sqlite3 -readonly "$DB_FILE" "PRAGMA integrity_check;" 2>>"$LOG_FILE" || true)
+  integrity=$(sqlite_with_timeout -readonly "$DB_FILE" "PRAGMA integrity_check;" || true)
   [ "$integrity" = "ok" ] || { log ERROR "Updated DB integrity check failed"; return 1; }
-  sessions=$(sqlite3 -readonly "$DB_FILE" "SELECT COUNT(*) FROM sessions;" 2>>"$LOG_FILE" || true)
-  turns=$(sqlite3 -readonly "$DB_FILE" "SELECT COUNT(*) FROM turns;" 2>>"$LOG_FILE" || true)
+  sessions=$(sqlite_with_timeout -readonly "$DB_FILE" "SELECT COUNT(*) FROM sessions;" || true)
+  turns=$(sqlite_with_timeout -readonly "$DB_FILE" "SELECT COUNT(*) FROM turns;" || true)
   [[ "$sessions" =~ ^[0-9]+$ && "$turns" =~ ^[0-9]+$ ]] || { log ERROR "Updated DB record count failed"; return 1; }
   [ "$sessions" -ge "$DB_SNAPSHOT_SESSIONS" ] || { log ERROR "Updated DB session count decreased"; return 1; }
   [ "$turns" -ge "$DB_SNAPSHOT_TURNS" ] || { log ERROR "Updated DB turn count decreased"; return 1; }
@@ -155,53 +188,99 @@ migrate_database_after_update() {
 }
 
 # ---- rollback ----
+restore_database() {
+  local db_file recovery ready manifest suffix
+  local -a preserved=()
+  db_file=$(resolve_db_path) || return 1
+  recovery=$(mktemp -d "$(dirname "$db_file")/.runmark-recovery.XXXXXX") || return 1
+  ready="$recovery/ready"
+  log INFO "Preparing database recovery in ${recovery}"
+  if [ -f "$BACKUP_PATH/storage-backup.json" ]; then
+    manifest=$("$BUN_BIN" -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).manifest)' "$BACKUP_PATH/storage-backup.json") || return 1
+    "$BUN_BIN" "$STAGING_APP/scripts/sqlite-storage.ts" restore --manifest "$manifest" --out "$ready" >> "$LOG_FILE" 2>&1 || return 1
+  else
+    local snapshot="$BACKUP_PATH/data/$(basename "$db_file")"
+    mkdir "$ready" && cp "$snapshot" "$ready/main.db" || return 1
+    if [ -f "${snapshot}-wal" ]; then cp "${snapshot}-wal" "$ready/main.db-wal" || return 1; fi
+  fi
+  [ -s "$ready/main.db" ] || return 1
+
+  for suffix in '' -wal -shm .payloads; do
+    if [ "$suffix" = .payloads ] && [ ! -f "$BACKUP_PATH/storage-backup.json" ]; then continue; fi
+    if [ -e "${db_file}${suffix}" ]; then
+      if ! mv "${db_file}${suffix}" "$recovery/original.db${suffix}"; then
+        for suffix in "${preserved[@]}"; do mv "$recovery/original.db${suffix}" "${db_file}${suffix}" || true; done
+        return 1
+      fi
+      preserved+=("$suffix")
+    fi
+  done
+  local -a installed=()
+  for suffix in '' -wal .payloads; do
+    [ -e "$ready/main.db${suffix}" ] || continue
+    if ! mv "$ready/main.db${suffix}" "${db_file}${suffix}"; then
+      for suffix in "${installed[@]}"; do mv "${db_file}${suffix}" "$ready/main.db${suffix}" || true; done
+      for suffix in "${preserved[@]}"; do mv "$recovery/original.db${suffix}" "${db_file}${suffix}" || true; done
+      return 1
+    fi
+    installed+=("$suffix")
+  done
+  log INFO "Previous database files preserved in ${recovery}"
+}
+
 perform_rollback() {
   if [ "${CURRENT_PHASE:-}" = "rolling_back" ] || [ "${CURRENT_PHASE:-}" = "rolled_back" ]; then return 0; fi
   CURRENT_PHASE="rolling_back"; log WARN "=== ROLLBACK ==="; write_state "rolling_back" "$EXPECTED_VERSION" "Rolling back from ${EXPECTED_VERSION}"
-  local rollback_ok=true
-  systemctl stop "$SERVICE_NAME" 2>/dev/null || true; sleep 2
-
-  if [ -n "${BACKUP_PATH:-}" ] && [ -d "$BACKUP_PATH/code" ]; then
+  if systemctl stop "$SERVICE_NAME" && ! systemctl is-active --quiet "$SERVICE_NAME" &&
+     [ -d "$BACKUP_PATH/code" ] && { [ "${CODE_ONLY:-false}" = true ] || restore_database; }; then
     log INFO "Restoring code"
-    rsync -a --checksum --delete --exclude '.env' --exclude '.env.local' --exclude 'packages/server/data/' --exclude '.git' --exclude '*.log' "$BACKUP_PATH/code/" "$APP_ROOT/" 2>/dev/null || rollback_ok=false
-  else log ERROR "No code backup"; rollback_ok=false; fi
-
-  local db_file; db_file=$(resolve_db_path)
-  if [ -f "$BACKUP_PATH/storage-backup.json" ]; then
-    local manifest restored
-    manifest=$("$BUN_BIN" -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).manifest)' "$BACKUP_PATH/storage-backup.json") || return 1
-    restored="$BACKUP_PATH/storage-restored-$$"
-    "$BUN_BIN" "$STAGING_APP/scripts/sqlite-storage.ts" restore --manifest "$manifest" --out "$restored" >> "$LOG_FILE" 2>&1 || return 1
-    if [ -d "$restored/main.db.payloads" ]; then
-      mkdir -p "${db_file}.payloads" || return 1
-      cp -a "$restored/main.db.payloads/." "${db_file}.payloads/" || return 1
+    if sync_app_files --checksum --delete "$BACKUP_PATH/code/" "$APP_ROOT/" 2>>"$LOG_FILE" &&
+       systemctl start "$SERVICE_NAME" && wait_for_health "${CURRENT_VERSION:-}"; then
+      CURRENT_PHASE="rolled_back"; write_state "rolled_back" "$EXPECTED_VERSION" "Rolled back from ${EXPECTED_VERSION}" || log ERROR "state write failed"; log ERROR "=== ROLLBACK COMPLETE ==="; return 0
     fi
   fi
-  # 先删除目标 DB/wal/shm（即使备份中无也清掉），再从备份恢复存在的
-  rm -f "$db_file" "${db_file}-wal" "${db_file}-shm" 2>/dev/null || true
-  if [ -n "${BACKUP_PATH:-}" ] && [ -d "$BACKUP_PATH/data" ]; then
-    local backup_db="$BACKUP_PATH/data/$(basename "$db_file")"
-    if [ -f "$backup_db" ]; then cp "$backup_db" "$db_file" 2>/dev/null || rollback_ok=false; else log ERROR "DB main backup missing"; rollback_ok=false; fi
-    for s in "-wal" "-shm"; do local bk="$BACKUP_PATH/data/$(basename "$db_file")${s}"; [ -f "$bk" ] && { cp "$bk" "${db_file}${s}" 2>/dev/null || rollback_ok=false; }; done
-  else log ERROR "No DB backup"; rollback_ok=false; fi
+  write_state "failed" "$EXPECTED_VERSION" "Rollback failed; see update.log" || true
+  log ERROR "=== ROLLBACK FAILED ==="
+  return 1
+}
 
-  systemctl start "$SERVICE_NAME" 2>/dev/null || rollback_ok=false; sleep 3
-  systemctl is-active --quiet "$SERVICE_NAME" 2>/dev/null || rollback_ok=false
-
-  local port="3456" health_ok=false
-  if [ -f "$APP_ROOT/.env" ]; then local ep; ep=$(grep -m1 '^AGENT_TRACKER_PORT=' "$APP_ROOT/.env" 2>/dev/null | cut -d= -f2- | tr -d ' \r'); [ -n "$ep" ] && echo "$ep" | grep -qE '^[0-9]+$' && port="$ep"; fi
-  local i; for i in $(seq 1 10); do
-    local resp; resp=$(curl -sS --max-time 5 "http://localhost:${port}/health" 2>/dev/null || true)
-    [ -n "$resp" ] && { local st; st=$(echo "$resp" | "$BUN_BIN" -e "try{process.stdout.write(JSON.parse(require('fs').readFileSync('/dev/stdin','utf-8')).status||'')}catch(e){process.stdout.write('')}" 2>/dev/null || echo ""); [ "$st" = "ok" ] && { health_ok=true; break; }; }; sleep 2
+wait_for_health() {
+  local expected="$1" port="3456" configured response remaining request_timeout
+  local deadline=$((SECONDS + HEALTH_TIMEOUT))
+  if [ -f "$APP_ROOT/.env" ]; then
+    configured=$(sed -nE "s/^RUNMARK_PORT=[[:space:]\"']*([0-9]+)[[:space:]\"']*$/\1/p" "$APP_ROOT/.env" | head -1)
+    if [ -z "$configured" ]; then configured=$(sed -nE "s/^AGENT_TRACKER_PORT=[[:space:]\"']*([0-9]+)[[:space:]\"']*$/\1/p" "$APP_ROOT/.env" | head -1); fi
+    port="${configured:-$port}"
+  fi
+  log INFO "Health check :${port} (timeout ${HEALTH_TIMEOUT}s)"
+  while (( (remaining = deadline - SECONDS) > 0 )); do
+    request_timeout=$((remaining < 5 ? remaining : 5))
+    if response=$(curl -fsS --max-time "$request_timeout" "http://localhost:${port}/health" 2>/dev/null) &&
+       "$BUN_BIN" -e 'try { const h=JSON.parse(require("fs").readFileSync(0,"utf8")); process.exit(h.status==="ok" && (!process.argv[1] || h.version===process.argv[1]) ? 0 : 1); } catch { process.exit(1); }' "$expected" <<< "$response"; then
+      log INFO "Health OK: ${expected:-unknown}"
+      return 0
+    fi
+    remaining=$((deadline - SECONDS))
+    if (( remaining <= 0 )); then break; fi
+    sleep "$((remaining < HEALTH_POLL_INTERVAL ? remaining : HEALTH_POLL_INTERVAL))"
   done
-  [ "$health_ok" != "true" ] && rollback_ok=false
-
-  if [ "$rollback_ok" = "true" ]; then CURRENT_PHASE="rolled_back"; write_state "rolled_back" "$EXPECTED_VERSION" "Rolled back from ${EXPECTED_VERSION}" || log ERROR "state write failed"; log ERROR "=== ROLLBACK COMPLETE ==="; return 0
-  else write_state "failed" "$EXPECTED_VERSION" "Rollback failed" || true; log ERROR "=== ROLLBACK FAILED ==="; return 1; fi
+  log ERROR "Health check timed out after ${HEALTH_TIMEOUT}s"
+  return 1
 }
 
 # ---- traps ----
-on_exit() { local ec=$?; trap - EXIT INT TERM; [ "${ROLLBACK_NEEDED:-false}" = "true" ] && perform_rollback; if [ "${SERVICE_WAS_STOPPED:-false}" = "true" ] && [ "${ROLLBACK_NEEDED:-false}" != "true" ] && [ "${CURRENT_PHASE:-}" != "completed" ] && [ "${CURRENT_PHASE:-}" != "rolling_back" ] && [ "${CURRENT_PHASE:-}" != "rolled_back" ]; then log WARN "Restarting original service"; systemctl start "$SERVICE_NAME" 2>/dev/null || true; fi; exec 200>&- 2>/dev/null || true; cleanup_staging; exit "$ec"; }
+on_exit() {
+  local ec=$?
+  trap - EXIT INT TERM
+  if [ "$ROLLBACK_NEEDED" = true ]; then
+    perform_rollback || true
+  elif [ "$SERVICE_WAS_STOPPED" = true ] && [ "$CURRENT_PHASE" != completed ]; then
+    log WARN "Restarting original service"
+    systemctl start "$SERVICE_NAME" 2>/dev/null || true
+  fi
+  cleanup_staging
+  exit "$ec"
+}
 on_signal() { log ERROR "Signal received"; CURRENT_PHASE="failed"; exit 1; }
 
 # ---- config ----
@@ -210,7 +289,7 @@ APP_ROOT="${APP_ROOT:-/opt/agent-tracker}"; SERVICE_NAME="${SERVICE_NAME:-agent-
 UPDATER_ROOT="${UPDATER_ROOT:-/opt/runmark-updater}"
 STAGING_DIR="${UPDATER_ROOT}/staging"; BACKUP_DIR="${UPDATER_ROOT}/backups"; LOG_FILE="${UPDATER_ROOT}/update.log"; LOCK_FILE="${UPDATER_ROOT}/update.lock"
 MAX_DOWNLOAD_SIZE=$((200*1024*1024)); MAX_MANIFEST_SIZE=$((64*1024)); KEEP_BACKUPS=5
-HEALTH_TIMEOUT="${AGENT_TRACKER_UPDATE_HEALTH_TIMEOUT:-30}"; HEALTH_POLL_INTERVAL="${AGENT_TRACKER_UPDATE_HEALTH_POLL_INTERVAL:-2}"
+HEALTH_TIMEOUT="${AGENT_TRACKER_UPDATE_HEALTH_TIMEOUT:-180}"; HEALTH_POLL_INTERVAL="${AGENT_TRACKER_UPDATE_HEALTH_POLL_INTERVAL:-2}"
 BUN_BIN="${BUN_BIN:-/root/.bun/bin/bun}"
 
 while [ $# -gt 0 ]; do case "$1" in
@@ -221,6 +300,7 @@ esac; done
 
 [ -z "$MANIFEST_URL" ] && { log ERROR "Missing --manifest-url"; exit 1; }
 [ -z "$EXPECTED_VERSION" ] && { log ERROR "Missing --expected-version"; exit 1; }
+[[ "$HEALTH_TIMEOUT" =~ ^[1-9][0-9]{0,5}$ && "$HEALTH_POLL_INTERVAL" =~ ^[1-9][0-9]{0,5}$ ]] || { echo "Invalid update health timeout or poll interval" >&2; exit 1; }
 echo "$EXPECTED_VERSION" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$' || { log ERROR "Invalid semver: ${EXPECTED_VERSION}"; exit 1; }
 [ -z "$STATE_FILE" ] && STATE_FILE="${UPDATER_ROOT}/update-state.json"
 mkdir -p "$(dirname "$STATE_FILE")" "$UPDATER_ROOT" "$BACKUP_DIR" "$(dirname "$LOG_FILE")"
@@ -228,6 +308,7 @@ chmod 755 "$(dirname "$STATE_FILE")" "$UPDATER_ROOT" "$BACKUP_DIR" 2>/dev/null |
 
 # ---- runtime state ----
 ROLLBACK_NEEDED=false; SERVICE_WAS_STOPPED=false; CURRENT_PHASE="downloading"; UPDATE_STARTED_AT=""; BACKUP_PATH=""; CURRENT_VERSION=""; DB_FILE=""; DB_SNAPSHOT_SESSIONS=""; DB_SNAPSHOT_TURNS=""
+CODE_ONLY=false; BACKUP_PREFIX=backup
 
 # ---- Git worktree protection ----
 if [ -d "$APP_ROOT/.git" ] || [ -f "$APP_ROOT/.git" ]; then
@@ -292,50 +373,52 @@ log INFO "Installing deps in staging"; cd "$STAGING_APP"
 install_staging_dependencies 2>&1 | redact_secrets >> "$LOG_FILE" || { log ERROR "bun install failed (see update.log for lockfile/runtime details)"; write_state "failed" "$EXPECTED_VERSION" "bun install failed (see update.log for lockfile/runtime details)"; exit 1; }
 log INFO "Staging ready"
 
+if can_rollback_code_only; then
+  CODE_ONLY=true; BACKUP_PREFIX=code
+  log INFO "Compatible database: backing up code only; no storage maintenance in update"
+fi
+
 # ---- 7. backup code (pre-stop) ----
 write_state "backing_up" "$EXPECTED_VERSION"
-BACKUP_TIMESTAMP="$(date +%Y%m%d_%H%M%S)"; BACKUP_PATH="$BACKUP_DIR/backup-${BACKUP_TIMESTAMP}"; mkdir -p "$BACKUP_PATH"
+BACKUP_TIMESTAMP="$(date +%Y%m%d_%H%M%S)"; BACKUP_PATH="$BACKUP_DIR/${BACKUP_PREFIX}-${BACKUP_TIMESTAMP}"; mkdir -p "$BACKUP_PATH"
 log INFO "Backing up code (pre-stop)"
 [ ! -d "$APP_ROOT" ] && { log ERROR "APP_ROOT missing: ${APP_ROOT}"; write_state "failed" "$EXPECTED_VERSION" "APP_ROOT missing"; exit 1; }
-mkdir -p "$BACKUP_PATH/code"; rsync -a --exclude '.env' --exclude '.env.local' --exclude 'packages/server/data/' --exclude '.git' --exclude '*.log' "$APP_ROOT/" "$BACKUP_PATH/code/" 2>/dev/null || { log ERROR "Code backup failed"; write_state "failed" "$EXPECTED_VERSION" "Code backup failed"; exit 1; }
-snapshot_database || { write_state "failed" "$EXPECTED_VERSION" "DB snapshot failed"; exit 1; }
+mkdir -p "$BACKUP_PATH/code"; sync_app_files "$APP_ROOT/" "$BACKUP_PATH/code/" 2>>"$LOG_FILE" || { log ERROR "Code backup failed"; write_state "failed" "$EXPECTED_VERSION" "Code backup failed"; exit 1; }
+if [ "$CODE_ONLY" = false ]; then
+  snapshot_database || { write_state "failed" "$EXPECTED_VERSION" "DB snapshot failed"; exit 1; }
+else
+  DB_FILE=$(resolve_db_path)
+  [ -s "$DB_FILE" ] || { log ERROR "DB file missing or empty"; write_state "failed" "$EXPECTED_VERSION" "DB file missing or empty"; exit 1; }
+fi
 
 # ---- 8. stop service ----
 log INFO "Stopping ${SERVICE_NAME}"
 if systemctl is-active --quiet "$SERVICE_NAME" 2>/dev/null; then
-  systemctl stop "$SERVICE_NAME"; sleep 2
-  systemctl is-active --quiet "$SERVICE_NAME" 2>/dev/null && { log ERROR "Stop failed"; write_state "failed" "$EXPECTED_VERSION" "Stop failed"; systemctl start "$SERVICE_NAME" 2>/dev/null || true; exit 1; }
   SERVICE_WAS_STOPPED=true
+  systemctl stop "$SERVICE_NAME"
+  systemctl is-active --quiet "$SERVICE_NAME" 2>/dev/null && { log ERROR "Stop failed"; write_state "failed" "$EXPECTED_VERSION" "Stop failed"; systemctl start "$SERVICE_NAME" 2>/dev/null || true; exit 1; }
 fi
 log INFO "Service stopped"
 
 # ---- 9. deploy ----
 ROLLBACK_NEEDED=true; log INFO "Deploying"
-rsync -a --checksum --delete --exclude '.env' --exclude '.env.local' --exclude 'packages/server/data/' --exclude '.git' --exclude '*.log' "$STAGING_APP/" "$APP_ROOT/" 2>&1 | redact_secrets >> "$LOG_FILE" || { log ERROR "rsync deploy failed"; write_state "failed" "$EXPECTED_VERSION" "rsync failed"; exit 1; }
+sync_app_files --checksum --delete "$STAGING_APP/" "$APP_ROOT/" 2>&1 | redact_secrets >> "$LOG_FILE" || { log ERROR "rsync deploy failed"; write_state "failed" "$EXPECTED_VERSION" "rsync failed"; exit 1; }
 log INFO "Deploy done"
 
 # ---- 10. start + health ----
-write_state "restarting" "$EXPECTED_VERSION"; log INFO "Starting ${SERVICE_NAME}"; systemctl start "$SERVICE_NAME"; sleep 2
-systemctl is-active --quiet "$SERVICE_NAME" 2>/dev/null || { log ERROR "Service did not start"; exit 1; }
-PORT="3456"; [ -f "$APP_ROOT/.env" ] && { ep=$(grep -m1 '^AGENT_TRACKER_PORT=' "$APP_ROOT/.env" 2>/dev/null | cut -d= -f2- | tr -d ' \r'); [ -n "$ep" ] && echo "$ep" | grep -qE '^[0-9]+$' && PORT="$ep"; }
-write_state "health_check" "$EXPECTED_VERSION"; log INFO "Health check :${PORT}"
-HEALTH_OK=false; i=1; max=$((HEALTH_TIMEOUT / HEALTH_POLL_INTERVAL)); [ "$max" -lt 1 ] && max=1
-while [ $i -le $max ]; do
-  systemctl is-active --quiet "$SERVICE_NAME" 2>/dev/null || log WARN "Service inactive"
-  RESPONSE=$(curl -sS --max-time 5 "http://localhost:${PORT}/health" 2>/dev/null || echo "")
-  if [ -n "$RESPONSE" ]; then
-    RESP_VERSION=$("$BUN_BIN" -e "try{process.stdout.write(JSON.parse(require('fs').readFileSync('/dev/stdin','utf-8')).version||'')}catch(e){process.stdout.write('')}" <<< "$RESPONSE" 2>/dev/null || echo "")
-    [ "$RESP_VERSION" = "$EXPECTED_VERSION" ] && { log INFO "Health OK: ${RESP_VERSION}"; HEALTH_OK=true; break; }; log INFO "Version mismatch: ${RESP_VERSION:-none}"
-  else log INFO "Waiting..."; fi
-  i=$((i+1)); sleep "$HEALTH_POLL_INTERVAL"
-done
-[ "$HEALTH_OK" != "true" ] && { log ERROR "Health check failed"; exit 1; }
-migrate_database_after_update || { log ERROR "Updated DB migration failed"; exit 1; }
-verify_database_after_update || { log ERROR "Updated DB verification failed"; exit 1; }
+write_state "restarting" "$EXPECTED_VERSION"; log INFO "Starting ${SERVICE_NAME}"; systemctl start "$SERVICE_NAME"
+write_state "health_check" "$EXPECTED_VERSION"
+wait_for_health "$EXPECTED_VERSION" || exit 1
+# 服务已开始接受新写入，在线检查失败不能自动用旧快照覆盖当前库。
+ROLLBACK_NEEDED=false; SERVICE_WAS_STOPPED=false
+if [ "$CODE_ONLY" = false ]; then
+  migrate_database_after_update || { write_state "failed" "$EXPECTED_VERSION" "Service is running; online database migration failed. See update.log."; exit 1; }
+  verify_database_after_update || { write_state "failed" "$EXPECTED_VERSION" "Service is running; online database verification failed. See update.log."; exit 1; }
+fi
 
 # ---- 11. completed ----
 CURRENT_PHASE="completed"; ROLLBACK_NEEDED=false; write_state "completed" "$EXPECTED_VERSION"
 log INFO "Update done: ${CURRENT_VERSION:-none} -> ${EXPECTED_VERSION}"
-BACKUP_COUNT=$(find "$BACKUP_DIR" -maxdepth 1 -type d -name 'backup-*' | wc -l | tr -d ' ')
-[ "$BACKUP_COUNT" -gt "$KEEP_BACKUPS" ] && find "$BACKUP_DIR" -maxdepth 1 -type d -name 'backup-*' | sort | head -n $((BACKUP_COUNT - KEEP_BACKUPS)) | while read -r old; do log INFO "Removing old backup: $(basename "$old")"; rm -rf "$old"; done
+BACKUP_COUNT=$(find "$BACKUP_DIR" -maxdepth 1 -type d -name "${BACKUP_PREFIX}-*" | wc -l | tr -d ' ')
+[ "$BACKUP_COUNT" -gt "$KEEP_BACKUPS" ] && find "$BACKUP_DIR" -maxdepth 1 -type d -name "${BACKUP_PREFIX}-*" | sort | head -n $((BACKUP_COUNT - KEEP_BACKUPS)) | while read -r old; do log INFO "Removing old backup: $(basename "$old")"; rm -rf "$old"; done
 cleanup_staging; exit 0

@@ -35,7 +35,7 @@ const pageLoaders: Record<string, string> = {
   summary: "loadSummaryPanels", models: "loadModelsPage", sessions: "loadSessionsListPage",
   projects: "loadProjectBoardsPage",
   "agent-config": "loadAgentConfigPage", "agent-runs": "loadAgentRunsPage", "system-config": "loadSystemConfigPage",
-  matters: "loadMattersPage", memories: "loadMemoriesPage", help: "loadHelpCenterPage",
+  matters: "loadMattersPage", memories: "loadMemoriesPage", reconcile: "loadReconcilePage", help: "loadHelpCenterPage",
 };
 
 test.each(Object.entries(pageLoaders))("%s only loads its own page module", (tab, loader) => {

@@ -2,6 +2,11 @@ import { component, computed, signal, effect } from 'eficy'
 import { marked } from 'marked'
 import moment from 'moment'
 
+const PanelGlass = globalThis.RunmarkGlass?.PanelGlass || (() => null)
+
+const GlassButton = globalThis.RunmarkGlass?.RunmarkButton || 'button'
+const GlassLens = globalThis.RunmarkGlass?.GlassLens || null
+
 async function copyText(text) {
   const value = String(text || '')
   if (navigator.clipboard?.writeText) {
@@ -121,6 +126,7 @@ function sleep(ms) {
 
 export function createMattersPage(ctx) {
   const {
+    SearchField,
     apiFetch,
     selectedMatterId,
     selectedMatterTab,
@@ -616,23 +622,23 @@ export function createMattersPage(ctx) {
           <DialogHeader>
             <DialogTitle>重新归档</DialogTitle>
             <DialogDescription>
-              选择本次 Matter Archive Agent 只允许关注的 Session 范围；结果会追加为新的事项，允许合理冗余。
+              只归档选中的会话。结果将追加为新事项，可能与已有事项重复。
             </DialogDescription>
           </DialogHeader>
 
           <div className="matter-resummarize-dialog">
             <div className="matter-range-actions">
-              <button className="matter-range-btn" disabled={!draft} onClick={() => selectSessionRange('linked')}>当前关联</button>
-              <button className="matter-range-btn" onClick={() => selectSessionRange('today')}>今天</button>
-              <button className="matter-range-btn" onClick={() => selectSessionRange('24h')}>过去 24 小时</button>
-              <button className="matter-range-btn" onClick={() => selectSessionRange('7d')}>过去一周</button>
-              <button className="matter-range-btn" onClick={() => selectSessionRange('all')}>本页全选</button>
-              <button className="matter-range-btn matter-range-btn--ghost" onClick={() => setSelectedSessionIds([])}>清空</button>
+              <GlassButton className="matter-range-btn" disabled={!draft} onClick={() => selectSessionRange('linked')}>当前关联</GlassButton>
+              <GlassButton className="matter-range-btn" onClick={() => selectSessionRange('today')}>今天</GlassButton>
+              <GlassButton className="matter-range-btn" onClick={() => selectSessionRange('24h')}>过去 24 小时</GlassButton>
+              <GlassButton className="matter-range-btn" onClick={() => selectSessionRange('7d')}>过去一周</GlassButton>
+              <GlassButton className="matter-range-btn" onClick={() => selectSessionRange('all')}>本页全选</GlassButton>
+              <GlassButton className="matter-range-btn matter-range-btn--ghost" onClick={() => setSelectedSessionIds([])}>清空</GlassButton>
             </div>
 
             <div className="matter-resummarize-summary">
-              <span>已选择 <b className="digits">{selectedResummarizeCount.value}</b> 个 Session</span>
-              <small>{draft ? <>默认选中当前事项关联的 <b className="digits">{linked.length}</b> 个 Session</> : '当前未传入事项，可直接选择 Session 范围进行归档'}</small>
+              <span role="status">已选 <b className="digits">{selectedResummarizeCount.value}</b> 个会话</span>
+              <small>{draft ? <>当前事项关联 <b className="digits">{linked.length}</b> 个会话</> : '按时间选择，或在下方逐条勾选'}</small>
             </div>
 
             <div className="matter-session-picker">
@@ -665,19 +671,19 @@ export function createMattersPage(ctx) {
               <div className="matter-session-picker-pager">
                 <span>第 <b className="digits">{resummarizeSessionPage.value + 1}</b> 页 · 每页 {RESUMMARIZE_SESSION_PAGE_SIZE} 条</span>
                 <div className="matter-session-picker-pager-actions">
-                  <button className="matter-range-btn matter-range-btn--ghost" disabled={resummarizeSessionPage.value <= 0 || resummarizeSessionsLoading.value} onClick={() => prevResummarizeSessionPage()}>上一页</button>
-                  <button className="matter-range-btn matter-range-btn--ghost" disabled={!resummarizeSessionHasMore.value || resummarizeSessionsLoading.value} onClick={() => nextResummarizeSessionPage()}>下一页</button>
+                  <GlassButton className="matter-range-btn matter-range-btn--ghost" disabled={resummarizeSessionPage.value <= 0 || resummarizeSessionsLoading.value} onClick={() => prevResummarizeSessionPage()}>上一页</GlassButton>
+                  <GlassButton className="matter-range-btn matter-range-btn--ghost" disabled={!resummarizeSessionHasMore.value || resummarizeSessionsLoading.value} onClick={() => nextResummarizeSessionPage()}>下一页</GlassButton>
                 </div>
               </div>
             </div>
           </div>
 
           <DialogFooter style={{ gap: '8px', flexWrap: 'wrap' }}>
-            <Button onClick={() => resummarizeMatter()} disabled={busy.value || !selectedResummarizeCount.value}>
+            <GlassButton as={Button} onClick={() => resummarizeMatter()} disabled={busy.value || !selectedResummarizeCount.value}>
               {busy.value ? '归档中…' : '运行重新归档'}
-            </Button>
+            </GlassButton>
             <DialogClose asChild>
-              <Button variant="ghost">关闭</Button>
+              <GlassButton as={Button} variant="ghost">关闭</GlassButton>
             </DialogClose>
           </DialogFooter>
         </DialogContent>
@@ -694,52 +700,52 @@ export function createMattersPage(ctx) {
         <div className="mock-page-head">
           <h2 className="mock-title">事项归档</h2>
           <div className="mock-head-actions">
-            <button className="mock-action-btn" disabled={busy.value} onClick={() => openResummarizeDialog(m)} title={'选择 Session 范围后触发 Matter Archive Agent 重新归档，结果会追加或整合为事项'}>
+            <GlassButton className="mock-action-btn" disabled={busy.value} onClick={() => openResummarizeDialog(m)} title={'选择 Session 范围后触发 Matter Archive Agent 重新归档，结果会追加或整合为事项'}>
               <MatterIcon variant="spark" />
               {runningMatterId.value === (m?.id || '__standalone__') ? '重新归档中' : '重新归档'}
-            </button>
-            <button className="mock-action-btn" disabled={loading.value || aiSearchLoading.value} onClick={() => refreshAiResults()}>刷新</button>
+            </GlassButton>
+            <GlassButton className="mock-action-btn" disabled={loading.value || aiSearchLoading.value} onClick={() => refreshAiResults()}>刷新</GlassButton>
           </div>
         </div>
 
-        <div className="matter-tabs">
-          <button className={activeMatterTab === 'summary' ? 'matter-tab matter-tab--active' : 'matter-tab'} onClick={() => openMatterTab('summary')}>
-            <MatterIcon variant="spark" />
-            事项总结
+        <div className="matter-tabs" data-glass-host="" role="tablist" aria-label="事项分类">
+          {GlassLens ? <GlassLens value={activeMatterTab} orientation="horizontal" /> : null}
+          <button type="button" role="tab" aria-selected={activeMatterTab === 'summary'} className={activeMatterTab === 'summary' ? 'matter-tab matter-tab--active' : 'matter-tab'} onClick={() => openMatterTab('summary')}>
+            {activeMatterTab === 'summary' ? <span data-glass-highlight="" /> : null}
+            <span className="matter-tab-inner">
+              <MatterIcon variant="spark" />
+              <span>事项总结</span>
+            </span>
           </button>
-          <button className={activeMatterTab === 'archive' ? 'matter-tab matter-tab--active' : 'matter-tab'} onClick={() => openMatterTab('archive')}>
-            <MatterIcon variant="archive" />
-            已归档
-            <span className="matter-tab-count digits">{archivedCount.value}</span>
+          <button type="button" role="tab" aria-selected={activeMatterTab === 'archive'} className={activeMatterTab === 'archive' ? 'matter-tab matter-tab--active' : 'matter-tab'} onClick={() => openMatterTab('archive')}>
+            {activeMatterTab === 'archive' ? <span data-glass-highlight="" /> : null}
+            <span className="matter-tab-inner">
+              <MatterIcon variant="archive" />
+              <span>已归档</span>
+              <span className="matter-tab-count digits">{archivedCount.value}</span>
+            </span>
           </button>
         </div>
 
         <div className="matter-layout">
           <section className="matter-table-panel panel-card">
+            <PanelGlass />
             <div className="matter-table-head">
               <SectionTitle title={activeMatterTab === 'archive' ? '已归档事项' : '独立事项'} subtitle={message.value || ''} />
               <span className="count-chip">{matterPageLabel()}</span>
             </div>
             <div className="session-list-toolbar">
-              <input
-                className="session-search-input"
-                type="search"
-                placeholder="搜索事项标题、摘要、结果或归档正文…"
-                value={matterSearchInput.value}
-                disabled={aiSearchLoading.value}
-                onInput={(e) => { matterSearchInput.value = e.target.value }}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') runMatterSearch()
-                }}
+              <SearchField label="搜索事项" placeholder="搜索标题、摘要、结果或归档正文"
+                draft={matterSearchInput} disabled={aiSearchLoading.value} submit={runMatterSearch}
               />
               <div className="session-list-toolbar-actions">
-                <button className="mock-action-btn mock-action-btn--primary" disabled={loading.value || aiSearchLoading.value} onClick={runMatterSearch}>搜索</button>
-                <button className="mock-action-btn" disabled={loading.value || aiSearchLoading.value} onClick={runAiMatterSearch}>
+                <GlassButton className="mock-action-btn mock-action-btn--primary" disabled={loading.value || aiSearchLoading.value} onClick={runMatterSearch}>搜索</GlassButton>
+                <GlassButton className="mock-action-btn" disabled={loading.value || aiSearchLoading.value} onClick={runAiMatterSearch}>
                   <MatterIcon variant="spark" />
                   AI 搜索
-                </button>
-                {matterQuery.value || aiResultsMode.value || matterSearchInput.value
-                  ? <button className="mock-action-btn" disabled={loading.value || aiSearchLoading.value} onClick={clearMatterSearch}>清除</button>
+                </GlassButton>
+                {matterQuery.value || aiResultsMode.value
+                  ? <GlassButton className="mock-action-btn" disabled={loading.value || aiSearchLoading.value} onClick={clearMatterSearch}>清除</GlassButton>
                   : null}
               </div>
             </div>
@@ -767,19 +773,20 @@ export function createMattersPage(ctx) {
               <span className="count-chip">{matterPageLabel()}</span>
               {aiResultsMode.value ? null : (
                 <div className="session-list-pagination">
-                  <button className="mock-action-btn" disabled={matterOffset.value <= 0 || loading.value} onClick={prevMatterPage}>上一页</button>
-                  <button className="mock-action-btn" disabled={!matterHasMore.value || loading.value} onClick={nextMatterPage}>下一页</button>
+                  <GlassButton className="mock-action-btn" disabled={matterOffset.value <= 0 || loading.value} onClick={prevMatterPage}>上一页</GlassButton>
+                  <GlassButton className="mock-action-btn" disabled={!matterHasMore.value || loading.value} onClick={nextMatterPage}>下一页</GlassButton>
                 </div>
               )}
             </div>
           </section>
 
           <aside className="matter-dossier panel-card">
+            <PanelGlass />
             {m ? (
               <>
                 <div className="matter-doc-head">
                   <div className="matter-dossier-kicker">Markdown</div>
-                  <button className="btn-ghost-sm" onClick={async () => {
+                  <GlassButton className="btn-ghost-sm" onClick={async () => {
                     try {
                       await copyText(m.markdown)
                       copiedMatterId.value = m.id
@@ -789,7 +796,7 @@ export function createMattersPage(ctx) {
                     } catch (err) {
                       console.error(err)
                     }
-                  }}>{copiedMatterId.value === m.id ? '已复制' : '复制'}</button>
+                  }}>{copiedMatterId.value === m.id ? '已复制' : '复制'}</GlassButton>
                 </div>
                 <h3>{m.title}</h3>
                 <div className="matter-dossier-meta">
@@ -801,9 +808,9 @@ export function createMattersPage(ctx) {
                     <div className="matter-linked-sessions-label">Sessions</div>
                     <div className="matter-linked-sessions-grid">
                       {m.relatedSessions.map((session) => (
-                        <button className="matter-linked-session-chip" key={session.id} onClick={() => navigateToSession(session.id)} title={session.id}>
+                        <GlassButton className="matter-linked-session-chip" key={session.id} onClick={() => navigateToSession(session.id)} title={session.id}>
                           {session.title || session.id}
-                        </button>
+                        </GlassButton>
                       ))}
                     </div>
                   </div>

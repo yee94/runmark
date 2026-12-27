@@ -5,6 +5,8 @@ import type { ServerConfig } from "../config";
 import { AgentRunBusyError, MATTER_ARCHIVE_AGENT_ID, MATTER_SEARCH_AGENT_ID, MEMORY_EXTRACTION_AGENT_ID, SESSION_SEARCH_AGENT_ID, SESSION_SUMMARY_AGENT_ID, getAgentRuntime } from "../services/agents";
 import { MemoryService } from "../services/memory";
 import { buildLlmAuthHeaders } from "../services/llmHeaders";
+import { backfillGap, markSessionsSkipped } from "../services/backfill";
+import { buildReconcileReport } from "../services/reconcile";
 
 async function testOpenAiCompatible(baseUrl: string, apiKey: string, model: string): Promise<{ ok: boolean; message: string }> {
   const controller = new AbortController();
@@ -294,6 +296,49 @@ export function createAgentsRoute(db: Database, config: ServerConfig, logger?: F
   app.get("/v1/system-config", (c) => {
     return c.json(runtime.listProvidersAndModels());
   });
+
+  /** 历史补账缺口：summary（未摘要会话）/ matter（未归档会话），按会话开始时间从旧到新分批 */
+  app.get("/v1/backfill/status", (c) => {
+    const kind = c.req.query("kind") === "matter" ? "matter" : "summary";
+    const batchSize = Number(c.req.query("batch") ?? 0) || undefined;
+    const offset = Number(c.req.query("offset") ?? 0) || undefined;
+    return c.json(backfillGap(db, kind, { batchSize, offset }));
+  });
+
+  /** 触发一批补账：可指定 session_ids 重试，或按最旧缺口取一批交给对应 agent 异步跑；agent 忙时返回 409 */
+  app.post("/v1/backfill/run", async (c) => {
+    const body = await c.req.json<{ kind?: string; batch?: number; offset?: number; session_ids?: string[] }>().catch(
+      () => ({} as { kind?: string; batch?: number; offset?: number; session_ids?: string[] }),
+    );
+    const kind = body.kind === "matter" ? "matter" : "summary";
+    const explicitIds = Array.isArray(body.session_ids)
+      ? [...new Set(body.session_ids.filter((id): id is string => typeof id === "string" && id.trim().length > 0))]
+      : [];
+    const gap = explicitIds.length
+      ? { kind, total: explicitIds.length, sessionIds: explicitIds, remaining: 0 }
+      : backfillGap(db, kind, { batchSize: body.batch, offset: body.offset });
+    if (!gap.sessionIds.length) return c.json({ ok: true, started: false, gap });
+    const agentId = kind === "matter" ? MATTER_ARCHIVE_AGENT_ID : SESSION_SUMMARY_AGENT_ID;
+    return await runAgentForRequest(c, agentId, { session_ids: gap.sessionIds, trigger: "backfill", run_reason: "backfill_" + kind });
+  });
+
+  /** 标记无法产出的会话为跳过，避免反复占用补账批次 */
+  app.post("/v1/backfill/skip", async (c) => {
+    const body = await c.req.json<{ kind?: string; session_ids?: string[]; reason?: string }>().catch(
+      () => ({} as { kind?: string; session_ids?: string[]; reason?: string }),
+    );
+    const kind = body.kind === "summary" ? "summary" : "matter";
+    const sessionIds = Array.isArray(body.session_ids)
+      ? body.session_ids.filter((id): id is string => typeof id === "string" && id.trim().length > 0)
+      : [];
+    if (!sessionIds.length) return c.json({ error: "session_ids array required" }, 400);
+    const reason = typeof body.reason === "string" && body.reason.trim() ? body.reason.trim().slice(0, 64) : "content_unrecoverable";
+    const marked = markSessionsSkipped(db, sessionIds, reason, kind);
+    return c.json({ ok: true, kind, marked });
+  });
+
+  /** 对账中心：覆盖率、失败归类、定价盲区、数据完整性与补账进度 */
+  app.get("/v1/reconcile", (c) => c.json(buildReconcileReport(db)));
 
   app.post("/v1/system-config/providers/test", async (c) => {
     const body = await c.req.json<{ base_url?: string; api_key?: string; model?: string }>();

@@ -11,16 +11,20 @@ export function createIngestRoute(
   const app = new Hono();
 
   app.post("/v1/ingest", async (c) => {
-    const body = await c.req.json<{ events?: IngestEvent[] }>();
+    const body = await c.req.json<{ events?: IngestEvent[]; skip_agents?: boolean }>();
     if (!Array.isArray(body.events)) {
       logger?.warn("ingest rejected: events array required");
       return c.json<IngestBatchResponse>({ ingested: 0, errors: [{ index: -1, error: "events array required" }] }, 400);
     }
 
+    const skipAgentsQuery = String(c.req.query("skip_agents") ?? "").toLowerCase();
+    const skipAgents = body.skip_agents === true || skipAgentsQuery === "1" || skipAgentsQuery === "true";
+
     logger?.debug("ingest request", {
       count: body.events.length,
       types: body.events.map((e) => e.type),
       sessions: [...new Set(body.events.map((e) => e.session_id))],
+      ...(skipAgents ? { skip_agents: true } : {}),
     });
 
     const { appliedEvents, ...result } = ingestService.ingestBatch(db, body.events);
@@ -31,7 +35,7 @@ export function createIngestRoute(
       logger?.info("ingest ok", { ingested: result.ingested });
     }
 
-    if (appliedEvents.length > 0) {
+    if (appliedEvents.length > 0 && !skipAgents) {
       try {
         onIngested?.(appliedEvents);
       } catch (err) {

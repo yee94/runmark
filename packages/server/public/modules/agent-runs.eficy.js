@@ -1,6 +1,10 @@
 import { component, computed, effect, signal } from 'eficy'
 import { marked } from 'marked'
 
+const PanelGlass = globalThis.RunmarkGlass?.PanelGlass || (() => null)
+
+const GlassButton = globalThis.RunmarkGlass?.RunmarkButton || 'button'
+
 marked.setOptions({ gfm: true, breaks: false })
 
 function statusClass(status) {
@@ -330,7 +334,7 @@ export function createAgentRunsPage(ctx) {
   ))
 
   const RunRow = component(({ run }) => (
-    <div className="agent-run-row" onClick={() => selectRun(run.id)}>
+    <div className="agent-run-row" role="link" tabIndex={0} onClick={() => selectRun(run.id)} onKeyDown={e => { if (e.key === 'Enter') selectRun(run.id) }}>
       <div className="agent-run-main">
         <RunIcon state={run.status === 'success' ? 'ok' : run.status} />
         <div>
@@ -352,14 +356,16 @@ export function createAgentRunsPage(ctx) {
       <div className="mock-page-head">
         <h2 className="mock-title">调用记录</h2>
         <div className="mock-head-actions">
-          <button className="mock-action-btn" onClick={() => loadRuns(offset.value)}>刷新</button>
+          <GlassButton className="mock-action-btn" onClick={() => loadRuns(offset.value)}>刷新</GlassButton>
         </div>
       </div>
       <section className="agent-runs-table panel-card">
+        <PanelGlass />
         <div className="agent-runs-head">
           <SectionTitle title="Runs" subtitle="最近 Agent 调用" />
           <span className="count-chip">{total.value} runs</span>
         </div>
+        <div className="table-viewport">
         <div className="agent-run-header">
           <span>Agent</span>
           <span>状态</span>
@@ -370,11 +376,12 @@ export function createAgentRunsPage(ctx) {
           <span className="agent-run-number">Tokens</span>
         </div>
         {loading.value ? <div className="empty-state">Loading runs…</div> : runs.value.length ? runs.value.map((run) => <RunRow key={run.id} run={run} />) : <div className="empty-state">暂无调用记录</div>}
+        </div>
         <div className="agent-runs-footer">
           <span className="count-chip">{pageLabel()}</span>
           <div className="agent-runs-pagination">
-            <button className="mock-action-btn" disabled={offset.value <= 0 || loading.value} onClick={prevPage}>上一页</button>
-            <button className="mock-action-btn" disabled={!hasMore.value || loading.value} onClick={nextPage}>下一页</button>
+            <GlassButton className="mock-action-btn" disabled={offset.value <= 0 || loading.value} onClick={prevPage}>上一页</GlassButton>
+            <GlassButton className="mock-action-btn" disabled={!hasMore.value || loading.value} onClick={nextPage}>下一页</GlassButton>
           </div>
         </div>
       </section>
@@ -387,15 +394,16 @@ export function createAgentRunsPage(ctx) {
     if (!run) {
       return (
         <div className="fade-up">
-          <button className="trace-back" onClick={() => navigate('agent-runs')}>← 返回调用记录</button>
-          <div className="panel-card empty-state">{detailLoading.value ? 'Loading run…' : '调用记录不存在'}</div>
+          <GlassButton className="trace-back" onClick={() => navigate('agent-runs')}>← 返回调用记录</GlassButton>
+          <div className="panel-card empty-state"><PanelGlass />{detailLoading.value ? 'Loading run…' : '调用记录不存在'}</div>
         </div>
       )
     }
     return (
       <div className="fade-up">
-        <button className="trace-back" onClick={() => navigate('agent-runs')}>← 返回调用记录</button>
+        <GlassButton className="trace-back" onClick={() => navigate('agent-runs')}>← 返回调用记录</GlassButton>
         <section className="session-summary-card agent-run-summary-card panel-card">
+          <PanelGlass />
           <div className="session-summary-head">
             <div>
               <div className="session-summary-kicker">Agent Run</div>
@@ -404,11 +412,11 @@ export function createAgentRunsPage(ctx) {
             <div className="mock-head-actions">
               <span className={statusClass(run.status)}>{statusLabel(run.status)}</span>
               {run.status === 'failed' ? (
-                <button className="mock-action-btn mock-action-btn--warning" disabled={retryingRunId.value === run.id} onClick={() => retryRun(run)}>
+                <GlassButton className="mock-action-btn mock-action-btn--warning" disabled={retryingRunId.value === run.id} onClick={() => retryRun(run)}>
                   {retryingRunId.value === run.id ? '重试中…' : '重试'}
-                </button>
+                </GlassButton>
               ) : null}
-              <button className="mock-action-btn" onClick={() => loadRunDetail(run.id, true)}>刷新</button>
+              <GlassButton className="mock-action-btn" onClick={() => loadRunDetail(run.id, true)}>刷新</GlassButton>
             </div>
           </div>
           {retryMessage.value ? <div className="session-summary-status">{retryMessage.value}</div> : null}
@@ -416,6 +424,7 @@ export function createAgentRunsPage(ctx) {
         </section>
 
         <div className="panel-card agent-run-trace-card">
+          <PanelGlass />
           <div className="trace-meta-bar">
             <span className="trace-meta-item"><span className="trace-meta-label">Agent</span><span className="trace-meta-val">{run.agent_id || '—'}</span></span>
             <span className="trace-meta-item"><span className="trace-meta-label">Model</span><span className="trace-meta-val">{run.model || '—'}</span></span>
@@ -448,6 +457,10 @@ export function createAgentRunsPage(ctx) {
                   {traceItems.value.map((item) => (
                     <div
                       key={item.key}
+                      role="button" tabIndex={0} aria-pressed={selected?.key === item.key}
+                      onKeyDown={event => {
+                        if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); selectedAgentTraceKey.value = item.key }
+                      }}
                       className={'trace-row' + (selected?.key === item.key ? ' trace-row--sel' : '')}
                       onClick={() => { selectedAgentTraceKey.value = item.key }}
                     >

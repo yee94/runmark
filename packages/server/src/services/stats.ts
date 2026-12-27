@@ -27,7 +27,7 @@ export function beijingDateExpr(column: string): string {
   return `DATE(${column}, '+8 hours')`;
 }
 
-export function resolveStatsRange(range: string | undefined, bounds: { from?: string; to?: string } = {}): { from: string | null; to: string | null } {
+export function resolveStatsRange(range: string | undefined, bounds: { from?: string; to?: string } = {}, now = new Date()): { from: string | null; to: string | null } {
   const effective = range || DEFAULT_STATS_RANGE;
   if (bounds.from !== undefined || bounds.to !== undefined || effective === "custom") {
     const parse = (value: string | undefined) => {
@@ -41,7 +41,6 @@ export function resolveStatsRange(range: string | undefined, bounds: { from?: st
     if (from > to) throw new HTTPException(400, { message: "from must not be after to" });
     return { from, to };
   }
-  const now = new Date();
   const to = now.toISOString();
   const { year, month, day } = beijingParts(now);
 

@@ -1,5 +1,9 @@
 import { component, computed } from 'eficy'
 
+const PanelGlass = globalThis.RunmarkGlass?.PanelGlass || (() => null)
+
+const GlassButton = globalThis.RunmarkGlass?.RunmarkButton || 'button'
+
 export function createSessionRow(ctx) {
   const { formatTokens, formatCost, formatDateTime, formatRelativeTime, formatSessionDuration, sessionAgents, routeSessionId, openSession, peek, ChevronIcon, resolveAgentIconUrl, formatAgentLabel, resolveModelIconUrl } = ctx
 
@@ -48,6 +52,8 @@ export function createSessionRow(ctx) {
     return (
       <div
         className={'session-row' + (isActive.value ? ' session-row--active' : '')}
+        role="link" tabIndex={0}
+        onKeyDown={event => { if (event.key === 'Enter') openSession(peek(session).id) }}
         onClick={() => openSession(peek(session).id)}
       >
         <div className="session-summary-col">
@@ -96,6 +102,8 @@ const SparkIcon = component(() => (
 
 export function createSessionsListPage(ctx) {
   const {
+    SearchField,
+    GlassLayer,
     sessions,
     sessionLimit,
     sessionOffset,
@@ -136,32 +144,25 @@ export function createSessionsListPage(ctx) {
 
   const SessionsListPage = component(() => (
     <div className="session-table-panel panel-card fade-up">
+      <PanelGlass />
       <div className="session-table-head">
         <SectionTitle title="最近会话" subtitle="支持标题 / 摘要 / 消息正文搜索" />
         <span className="count-chip">{pageLabel()}</span>
       </div>
       <div className="session-list-toolbar">
-        <input
-          className="session-search-input"
-          type="search"
-          placeholder="搜索会话标题、AISummary 或消息正文…"
-          value={sessionSearchInput.value}
-          disabled={sessionAiSearchLoading.value}
-          onInput={(e) => { sessionSearchInput.value = e.target.value }}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter') runSessionSearch()
-          }}
+        <SearchField label="搜索会话" placeholder="搜索标题、摘要或消息正文"
+          draft={sessionSearchInput} disabled={sessionAiSearchLoading.value} submit={runSessionSearch}
         />
         <div className="session-list-toolbar-actions">
-          <button className="mock-action-btn mock-action-btn--primary" disabled={sessionsLoading.value || sessionAiSearchLoading.value} onClick={runSessionSearch}>
+          <GlassButton className="mock-action-btn mock-action-btn--primary" disabled={sessionsLoading.value || sessionAiSearchLoading.value} onClick={runSessionSearch}>
             搜索
-          </button>
-          <button className="mock-action-btn" disabled={sessionsLoading.value || sessionAiSearchLoading.value} onClick={runAiSessionSearch}>
+          </GlassButton>
+          <GlassButton className="mock-action-btn" disabled={sessionsLoading.value || sessionAiSearchLoading.value} onClick={runAiSessionSearch}>
             <SparkIcon />
             AI 搜索
-          </button>
-          {sessionQuery.value || sessionAiResultsMode.value || sessionSearchInput.value
-            ? <button className="mock-action-btn" disabled={sessionsLoading.value || sessionAiSearchLoading.value} onClick={clearSessionSearch}>清除</button>
+          </GlassButton>
+          {sessionQuery.value || sessionAiResultsMode.value
+            ? <GlassButton className="mock-action-btn" disabled={sessionsLoading.value || sessionAiSearchLoading.value} onClick={clearSessionSearch}>清除</GlassButton>
             : null}
         </div>
       </div>
@@ -175,7 +176,7 @@ export function createSessionsListPage(ctx) {
         ? <EmptyState message="加载会话…" />
         : sessions.value.length === 0
           ? <EmptyState message={emptyMessage()} />
-          : <>
+          : <div className="table-viewport">
               <div className="session-header">
                 <div className="session-summary-col">Summary</div>
                 <div className="session-agent-col">Agent</div>
@@ -190,12 +191,13 @@ export function createSessionsListPage(ctx) {
                   <SessionRow key={s.id || i} session={signal(s)} />
                 ))}
               </div>
-            </>
+            </div>
       }
       <div className="session-list-footer">
         <span className="count-chip">{pageLabel()}</span>
         {sessionAiResultsMode.value ? null : (
-          <div className="session-list-pagination">
+          <div className="session-list-pagination" role="group" aria-label="会话翻页" data-glass-host="">
+            <GlassLayer material="tinted" />
             <button className="mock-action-btn" disabled={sessionOffset.value <= 0 || sessionsLoading.value} onClick={prevSessionPage}>上一页</button>
             <button className="mock-action-btn" disabled={!sessionHasMore.value || sessionsLoading.value} onClick={nextSessionPage}>下一页</button>
           </div>

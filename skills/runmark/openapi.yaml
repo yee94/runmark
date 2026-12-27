@@ -638,9 +638,14 @@ paths:
     post:
       tags: [ingest]
       summary: 批量上报事件（需 API Key）
-      description: message 事件可携带实际执行的命名 agent_key（例如 opencode/build），随原始消息保存，供专属记忆校验；缺少身份时省略，不按当前会话状态回填历史消息。
+      description: message 事件可携带实际执行的命名 agent_key（例如 opencode/build），随原始消息保存，供专属记忆校验；缺少身份时省略，不按当前会话状态回填历史消息。历史补报可传 skip_agents=true 或 query skip_agents=1 避免触发实时 Agent 调度。
       security:
         - ApiKeyAuth: []
+      parameters:
+        - name: skip_agents
+          in: query
+          schema: { type: string, enum: ['0', '1', 'true', 'false'] }
+          description: 为 1/true 时跳过入库后的实时 Agent 与 Cursor 调度
       requestBody:
         required: true
         content:
@@ -652,6 +657,9 @@ paths:
                 events:
                   type: array
                   items: { type: object }
+                skip_agents:
+                  type: boolean
+                  description: 为 true 时跳过实时 Agent 调度（用于历史补报）
       responses:
         "200":
           description: ingested count
@@ -1175,7 +1183,7 @@ paths:
       requestBody:
         $ref: '#/components/requestBodies/SearchQuery'
       responses:
-        '202': { description: 已启动 Job；按返回 id 查询 /v1/agent-runs/{id} }
+        '202': { description: '已启动 Job；按返回 id 查询 /v1/agent-runs/{id}' }
         '200': { description: sync=1 的完成 Job }
         '400': { description: query 为空或超过 500 字符 }
         '409': { description: Agent 忙 }
@@ -1215,6 +1223,70 @@ paths:
         '202': { description: 新 Job }
         '200': { description: 同步完成 }
         '409': { description: 忙或任务并非失败状态 }
+  /v1/reconcile:
+    get:
+      tags: [agents]
+      summary: 对账中心报告（覆盖率、增量失败、定价盲区、数据完整性与补账进度）
+      responses:
+        '200': { description: ReconcileReport }
+  /v1/backfill/status:
+    get:
+      tags: [agents]
+      summary: 查询历史补账缺口会话批次
+      parameters:
+        - name: kind
+          in: query
+          schema: { type: string, enum: [summary, matter], default: summary }
+        - name: batch
+          in: query
+          schema: { type: integer }
+        - name: offset
+          in: query
+          schema: { type: integer, default: 0 }
+      responses:
+        '200': { description: BackfillGap }
+  /v1/backfill/run:
+    post:
+      tags: [agents]
+      summary: 按批触发摘要或事项历史补账（可指定 session_ids 重试）
+      parameters:
+        - $ref: '#/components/parameters/SyncRun'
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                kind: { type: string, enum: [summary, matter], default: summary }
+                batch: { type: integer }
+                offset: { type: integer }
+                session_ids:
+                  type: array
+                  items: { type: string }
+      responses:
+        '202': { description: 异步补账 Job }
+        '200': { description: 无缺口或同步完成 }
+        '409': { description: 对应 Agent 正在运行 }
+  /v1/backfill/skip:
+    post:
+      tags: [agents]
+      summary: 将无法生成摘要或事项的会话标记为跳过
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [session_ids]
+              properties:
+                kind: { type: string, enum: [summary, matter], default: matter }
+                session_ids:
+                  type: array
+                  items: { type: string }
+                reason: { type: string }
+      responses:
+        '200': { description: 已标记数量 }
+        '400': { description: 缺少 session_ids }
   /v1/sessions/{id}/resummarize:
     parameters:
       - $ref: '#/components/parameters/Id'

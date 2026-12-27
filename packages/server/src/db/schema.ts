@@ -172,6 +172,8 @@ CREATE TABLE IF NOT EXISTS turns (
   FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
 );
 
+CREATE TABLE IF NOT EXISTS schema_migrations (name TEXT PRIMARY KEY);
+
 CREATE INDEX IF NOT EXISTS idx_turns_session_id ON turns(session_id);
 CREATE INDEX IF NOT EXISTS idx_turns_created_at ON turns(created_at);
 CREATE INDEX IF NOT EXISTS idx_turns_session_created_at ON turns(session_id, created_at);
@@ -406,6 +408,22 @@ CREATE TABLE IF NOT EXISTS matter_archives (
 
 CREATE INDEX IF NOT EXISTS idx_matter_archives_updated_at ON matter_archives(updated_at);
 CREATE INDEX IF NOT EXISTS idx_matter_archives_status ON matter_archives(status, updated_at);
+
+-- 业务性跳过留痕：内容产物（日报/趋势等）被过滤后不再重复进入归档缺口
+CREATE TABLE IF NOT EXISTS matter_skipped_sessions (
+  session_id TEXT PRIMARY KEY,
+  reason TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
+);
+
+-- 摘要补账跳过留痕：内容性无法生成摘要的会话标记后不再卡住后续补账
+CREATE TABLE IF NOT EXISTS summary_skipped_sessions (
+  session_id TEXT PRIMARY KEY,
+  reason TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
+);
 
 CREATE TABLE IF NOT EXISTS matter_sessions (
   matter_id TEXT NOT NULL,
