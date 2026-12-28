@@ -2,7 +2,7 @@ import { createHash, createHmac, randomBytes, timingSafeEqual } from "crypto";
 import { Hono } from "hono";
 import type { Context } from "hono";
 import type { Database } from "bun:sqlite";
-import { hydratePayloads, searchToolPayloads } from "../db/payloads";
+import { hydratePayloads, hydrateTools, searchToolPayloads } from "../db/payloads";
 import { withCostCny, withTotalCostCny } from "../services/currency";
 
 /** 人类可复制 share 链接 HMAC 前缀（与 apiKey 组合，不入库） */
@@ -1459,7 +1459,7 @@ export function createPublicSessionSharesRoute(db: Database, apiKey: string) {
     }>;
 
     const hasMore = rows.length > limit;
-    const page = rows.slice(0, limit).map(row => projectToolCall(hydratePayloads(db, "tool_calls", row)));
+    const page = hydrateTools(db, rows.slice(0, limit)).map(projectToolCall);
     return respondList(c, format, page, hasMore ? offset + limit : null);
   });
 

@@ -641,11 +641,11 @@ export class ProjectBoard {
       JSON.stringify(stateFields(after)), evidence?.session_id ?? null, evidence?.id ?? null, quote ?? null, after.changed_at);
   }
 
-  create(project: string, title: string, actor: string, reason: string, stage: Stage = "doing", evidence?: Evidence, quote?: string) {
+  create(project: string, title: string, actor: string, reason: string, stage: Stage = "doing", evidence?: Evidence, quote?: string, creationId?: string) {
     return this.db.transaction(() => {
       const same = this.cards(project).find((card) => foldTitle(card.title) === foldTitle(title));
       if (same) return { id: same.matter_id, created: false };
-      const uuid = randomUUID();
+      const uuid = creationId ?? randomUUID();
       const id = `matter-${uuid}`;
       const now = new Date().toISOString();
       this.db.query(`

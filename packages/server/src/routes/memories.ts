@@ -1,4 +1,5 @@
 import { Hono } from "hono";
+import { localWrite } from '../db/bridge-outbox';
 import type { Database } from "bun:sqlite";
 import { MemoryError, MemoryService, type MemoryContext } from "../services/memory";
 import type { ServerConfig } from "../config";
@@ -62,21 +63,27 @@ export function createMemoriesRoute(db: Database, config?: ServerConfig) {
   })));
   app.get("/v1/memories/:id", c => {
     const detail = service.read(context(c.req.query()), c.req.param("id"));
-    if (c.req.query("usage") !== "inspect") service.recordRecalls([detail]);
+    if (c.req.query('usage') !== 'inspect') {
+      localWrite(db, () => service.recordRecalls([detail]), () => ({kind:'recall',ids:[detail.id,...(detail.related_memories??[]).map(m=>m.id)],at:detail.last_recalled_at}));
+    }
     return c.json(detail);
   });
   app.post("/v1/memories", async c => {
     const body = await input(c);
-    const result = service.create(context(c.req.query(), body), body);
+    const ctx = context(c.req.query(), body);
+    const result = localWrite(db, () => service.create(ctx, body), row => row.replayed ? null : {kind:'memory', action:'create', ctx, body, id:row.id});
     return c.json(result, result.replayed ? 200 : 201);
   });
   app.patch("/v1/memories/:id", async c => {
     const body = await input(c);
-    return c.json(service.update(context(c.req.query(), body), c.req.param("id"), body));
+    const id = c.req.param('id'), ctx = context(c.req.query(), body);
+    const base = config?.bridge?.role === 'replica' ? db.query('SELECT name,description,type,body,status FROM memories WHERE id=?').get(id) : null;
+    return c.json(localWrite(db, () => service.update(ctx, id, body), row => row.replayed ? null : {kind:'memory',action:'update',ctx,body,id,base}));
   });
   app.delete("/v1/memories/:id", async c => {
     const body = await input(c);
-    return c.json(service.forget(context(c.req.query(), body), c.req.param("id"), body));
+    const id = c.req.param('id'), ctx = context(c.req.query(), body);
+    return c.json(localWrite(db, () => service.forget(ctx,id,body), row => row.replayed ? null : {kind:'memory',action:'forget',ctx,body,id}));
   });
   return app;
 }

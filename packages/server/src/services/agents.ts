@@ -3821,7 +3821,7 @@ export function getAgentRuntime(db: Database, config: ServerConfig, logger?: Fil
   const existing = runtimes.get(db);
   if (existing) return existing;
   const runtime = new AgentRuntime(db, config, logger);
-  runtime.recoverInterruptedJobs();
+  if(config.bridge?.role!=='replica') runtime.recoverInterruptedJobs();
   runtime.ensureDefaults();
   runtimes.set(db, runtime);
   return runtime;

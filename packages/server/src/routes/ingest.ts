@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import type { Database } from "bun:sqlite";
 import { ingestService } from "../services/ingest";
+import { localWrite } from '../db/bridge-outbox';
 import type { FileLogger, IngestEvent, IngestBatchResponse } from "@agent-tracker/shared";
 
 export function createIngestRoute(
@@ -27,7 +28,11 @@ export function createIngestRoute(
       ...(skipAgents ? { skip_agents: true } : {}),
     });
 
-    const { appliedEvents, ...result } = ingestService.ingestBatch(db, body.events);
+    const events = body.events;
+    const { appliedEvents, ...result } = localWrite(db, () => ingestService.ingestBatch(db, events), result => {
+      const failed = new Set(result.errors.map(e => e.index));
+      return result.ingested ? { kind: 'ingest', source: 'native', skipAgents, events: events.filter((_,i) => !failed.has(i)) } : null;
+    });
 
     if (result.errors.length > 0) {
       logger?.error("ingest partial failure", result);

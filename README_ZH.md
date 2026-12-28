@@ -76,6 +76,8 @@
 
 ### 1. 部署服务端
 
+**升级到 1.0.0 时请手动安装。** 先停写并备份数据库、月库和配置，再按[升级说明](docs/deployment.md)切换版本。分块存储可单独启用，已转换的库降级到 0.x 前须先执行 `unpack`。 [分块存储说明](docs/packed-storage.md)
+
 #### 方式一：交由 AI 代理部署（推荐）
 
 将以下提示词发给本地 Agent（Cursor、OpenCode、Codex 等），替换目标环境连接信息：
@@ -135,7 +137,7 @@ cd packages/server && bun dev
 
 拉取新代码或更新安装包后，重启服务即可自动完成迁移。启动时会通过 `CREATE INDEX IF NOT EXISTS` 自动补齐缺失字段和会话列表、调用链所需的复合索引，不修改已有历史记录、费用和 Token。数据量较大时初次建索引需稍等片刻，待健康检查恢复即可。
 
-月度归档与超大 Payload 存储需使用新版 updater 脚本自动迁移。备份时须同时包含主库和月度分库文件；降级回滚到旧版 Server 前，须先将 Payload 全部 inline 回主库。详见 [月度存储与回滚指南](docs/monthly-sqlite-storage.md)。
+备份须同时包含主库和月库。分块转换、增量备份和回退步骤见[分块存储说明](docs/packed-storage.md)。
 
 ### 2. 本机安装客户端
 
@@ -257,6 +259,10 @@ Runmark Server 0.2.58 及以上版本支持。登录 Dashboard 进入「项目�
 ## 对账与历史补报
 
 在 Dashboard 打开「对账中心」，可以查看摘要和事项归档缺口、检查定价盲区，再按批补账。若会话仍保存在本机客户端，可用 [runmark-backfill Skill](skills/runmark-backfill/SKILL.md) 先生成对账报告并试跑，再补报缺失记录。
+
+## 跨机同步
+
+Runmark 实例可配对，同步会话、记忆、事项和项目看板定义。在每台服务上设置私有 `RUNMARK_BRIDGE_DIR`，再打开「系统配置 → 跨机同步」。只连接同一信任范围内的设备，已配对设备之间可以转发数据。 [跨机同步说明](docs/bridge.md)
 
 ## 开发
 

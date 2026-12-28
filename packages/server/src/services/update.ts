@@ -7,6 +7,7 @@ import type { FileLogger } from "@agent-tracker/shared";
 // ============================================================================
 
 export interface UpdateManifest {
+  manualOnly?: boolean;
   schemaVersion: number;
   version: string;
   publishedAt: string;
@@ -199,6 +200,7 @@ export function validateManifest(data: unknown): { manifest: UpdateManifest } | 
 
   return {
     manifest: {
+      manualOnly: m.manualOnly === true,
       schemaVersion: m.schemaVersion as number,
       version: m.version as string,
       publishedAt: m.publishedAt as string,
@@ -719,6 +721,7 @@ export async function triggerUpdate(params: TriggerUpdateParams): Promise<
       return { ok: false, error: `Manifest fetch failed: ${manifestResult.error}`, code: 502 };
     }
     const manifest = manifestResult.manifest!;
+    if (manifest.manualOnly) return { ok: false, code: 409, error: '此版本仅支持手动升级，请先备份数据和配置。' };
 
     // 版本必须匹配
     if (manifest.version !== targetVersion) {

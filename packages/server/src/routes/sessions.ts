@@ -1,6 +1,8 @@
 import { Hono } from "hono";
 import type { Database } from "bun:sqlite";
-import { hydratePayloads } from "../db/payloads";
+import { hydrateTools } from "../db/payloads";
+import { searchSessions } from "../db/message-search";
+import { hydrateMessageTools } from "../db/message-tools";
 import { type ModelPricing } from "@agent-tracker/shared";
 import { getPricing } from "../db";
 import { displayCny, withCostCny, withPricingCny, withTotalCostCny } from "../services/currency";
@@ -239,7 +241,6 @@ export function createSessionsRoute(db: Database) {
       $limit: number;
       $offset: number;
       $user_email?: string;
-      $q?: string;
     } = { $limit: limit, $offset: offset };
 
     // 合成用量导入（mock）默认不进入「最近会话」列表；调试可加 ?include_imports=1
@@ -261,28 +262,12 @@ export function createSessionsRoute(db: Database) {
     }
 
     // 全局搜索：标题 / AISummary / 消息正文（含子会话正文，结果归到根会话）
-    if (q) {
-      params.$q = `%${escapeLikePattern(q)}%`;
-      query += ` AND (
-        COALESCE(title, '') LIKE $q ESCAPE '\\'
-        OR COALESCE(AISummary, '') LIKE $q ESCAPE '\\'
-        OR id IN (
-          SELECT CASE
-            WHEN s2.parent_session_id IS NOT NULL AND TRIM(s2.parent_session_id) != ''
-            THEN s2.parent_session_id
-            ELSE s2.id
-          END
-          FROM messages m
-          JOIN sessions s2 ON s2.id = m.session_id
-          WHERE m.content LIKE $q ESCAPE '\\'
-        )
-      )`;
-    }
-
-    query += recent
+    const order = recent
       ? " ORDER BY u.last_at DESC, u.started_at, u.session_rowid LIMIT $limit OFFSET $offset"
       : ` ORDER BY ${SESSION_LAST_ACTIVITY_ORDER} DESC LIMIT $limit OFFSET $offset`;
-    const rows = db.query(query).all(params) as SessionRow[];
+    const rows = q
+      ? searchSessions<SessionRow>(db, q, query, order, { ...params, $q: `%${escapeLikePattern(q)}%` })
+      : db.query(query + order).all(params) as SessionRow[];
 
     return c.json(rows.map((row) => {
       if (!recent) return withTotalCostCny(serializeSession(db, row));
@@ -303,11 +288,11 @@ export function createSessionsRoute(db: Database) {
     const limit = Number(c.req.query("limit") ?? 100);
     const offset = Number(c.req.query("offset") ?? 0);
 
-    const rows = db.query(
+    const rows = db.query<{ id: string; tool_calls: string | null }, { $id: string; $limit: number; $offset: number }>(
       "SELECT * FROM messages WHERE session_id = $id ORDER BY created_at ASC LIMIT $limit OFFSET $offset",
     ).all({ $id: id, $limit: limit, $offset: offset });
 
-    return c.json(rows);
+    return c.json(hydrateMessageTools(db, rows));
   });
 
   app.get("/v1/sessions/:id/turns", (c) => {
@@ -331,7 +316,7 @@ export function createSessionsRoute(db: Database) {
     const rows = db.query(
       "SELECT * FROM tool_calls WHERE session_id = $id ORDER BY created_at ASC",
     ).all({ $id: id });
-    return c.json(rows.map(row => hydratePayloads(db, "tool_calls", row)));
+    return c.json(hydrateTools(db, rows as { id: string }[]));
   });
 
   return app;

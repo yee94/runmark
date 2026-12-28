@@ -62,7 +62,7 @@ runmark_get /v1/system-update/status
 
 Cursor cost 缺失时检查 available、hasCryptoKey、hasCookies、authExpired、pendingQueue、pendingEnrich、lastError。Cookie 写入 body 为 `{sessionToken,source}`；清除用 DELETE `/v1/cursor/cookies`。
 
-Provider 配置与连通测试、Model 创建/删除、Agent 配置、定价写入与历史重算见 [OpenAPI](../openapi.yaml)。系统更新 POST `/v1/system-update` body 为 `{version}`，返回 202 后查询 status。`/v1/help/context` 可返回 API Key，只提取任务需要的字段。
+Provider 配置与连通测试、Model 创建/删除、Agent 配置、定价写入与历史重算见 [OpenAPI](../openapi.yaml)。Server 1.0.0 仅支持手动升级。发现新版时提示用户先备份数据库、月度分片和配置，再按发布说明升级。`/v1/help/context` 可返回 API Key，只提取任务需要的字段。
 
 ## 5. 公开分享
 

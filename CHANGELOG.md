@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## 1.0.0 (Server) - 2026-12-28
+
+**Upgrade manually.** Back up the database, monthly files, and configuration before switching versions. Follow the [upgrade guide](https://github.com/yee94/runmark/blob/server-v1.0.0/docs/deployment.md).
+
+- Add optional packed SQLite storage, incremental backups, and an index for history search. Existing databases remain usable without a storage conversion.
+- Add opt-in device pairing and peer synchronization for sessions, memories, matters, and project board definitions.
+- Keep release checks in the Dashboard. Install the release archive or switch Docker image versions manually.
+
 ## 0.2.71 (Server) - 2026-12-23
 
 - Redesign the Dashboard overview and sidebar, add memory graph, globe and word-cloud views, and place the update action in the sidebar footer.

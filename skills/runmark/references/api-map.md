@@ -25,7 +25,8 @@
 | Cursor 对账 | GET `/v1/cursor/status`、POST/DELETE `/v1/cursor/cookies`、POST `/v1/cursor/sync` |
 | 系统模型配置 | GET `/v1/system-config`、POST `/providers`、PUT `/providers/{id}`、POST `/providers/test`、POST `/providers/{id}/test`、POST `/models`、DELETE `/models/{id}`（后六项前缀 `/v1/system-config`） |
 | 定价与历史重算 | GET/PUT `/v1/pricing`、POST `/v1/pricing/reprice` |
-| 服务更新 | GET `/v1/system-update/check`、`/v1/system-update/status`、POST `/v1/system-update` |
+| 版本检查 | GET `/v1/system-update/check`、`/v1/system-update/status`。Server 1.0.0 需手动升级。 |
+| 跨机同步 | 启用设备同步后，GET `/v1/bridge/status`、`/v1/bridge/conflicts`。配对、设备管理和手动同步见仓库 `docs/bridge.md`。 |
 | 帮助上下文 | GET `/v1/help/context` |
 | 分层长期记忆 | GET `/v1/memories/scopes`、`/projects`、`/index`、`/index-state`，POST `/v1/memories/recall`，GET/POST `/v1/memories`、GET/PATCH/DELETE `/v1/memories/{id}`；scope + agent_key 选择空间，view=effective 读取适用层；见 [分层记忆](memory.md) |
 

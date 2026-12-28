@@ -6,6 +6,7 @@ export function getServerVersion(): string {
 }
 
 export interface ServerConfig {
+  bridge?: import('./services/bridge').BridgeConfig;
   port: number;
   apiKey: string;
   dbPath: string;
@@ -29,7 +30,7 @@ export interface ServerConfig {
   llmModel: string;
   agentThrottleMs: number;
   agentAutoRunEnabled: boolean;
-  /** 是否启用远程更新检查与调度。默认 true；manifest 默认指向 GitHub Release latest */
+  /** 是否检查远程版本。安装由管理员手动执行。 */
   updateEnabled: boolean;
   /** 远端 manifest JSON URL（schemaVersion 1）；默认空，需显式配置才启用检查 */
   updateManifestUrl: string;
@@ -95,7 +96,13 @@ function parseKeyBytes(raw?: string): Uint8Array | undefined {
 export function loadConfig(): ServerConfig {
   const env = (key: string) => resolveEnvValue({}, key);
   const apiKey = env("RUNMARK_API_KEY") ?? "dev-key-change-me";
+  const directory = env('RUNMARK_BRIDGE_DIR');
+  const role = env('RUNMARK_BRIDGE_ROLE') || (directory ? 'peer' : undefined);
+  if (role && (!directory?.startsWith('/') || !['primary', 'replica', 'peer'].includes(role) || !apiKey || apiKey === 'dev-key-change-me')) {
+    throw new Error('Bridge requires a role, private absolute directory and configured API key');
+  }
   return {
+    bridge: directory && (role === 'peer' || role === 'primary' || role === 'replica') ? { directory, role } : undefined,
     port: Number(env("RUNMARK_PORT") ?? 3456),
     apiKey,
     dbPath: env("RUNMARK_DB_PATH") ?? "data/agent-tracker.db",
@@ -116,7 +123,7 @@ export function loadConfig(): ServerConfig {
     llmModel: env("RUNMARK_LLM_MODEL") ?? "deepseek-chat",
     agentThrottleMs: Number(env("RUNMARK_AGENT_THROTTLE_MS") ?? 10 * 60 * 1000),
     agentAutoRunEnabled: (env("RUNMARK_AGENT_AUTO_RUN_ENABLED") ?? "true") === "true",
-    // 默认开启自动更新；仅当显式设为 false 时关闭
+    // 默认只检查版本，显式设为 false 时不访问远程清单。
     updateEnabled: (env("RUNMARK_UPDATE_ENABLED") ?? "true") === "true",
     updateManifestUrl: env("RUNMARK_UPDATE_MANIFEST_URL") ?? 
       "https://github.com/yee94/runmark/releases/latest/download/server-manifest.json",

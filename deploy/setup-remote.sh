@@ -31,19 +31,6 @@ else
   echo "==> Reusing existing $ENV_FILE"
 fi
 
-# 幂等追加更新字段到已存在的 .env
-for field in AGENT_TRACKER_UPDATE_ENABLED AGENT_TRACKER_UPDATE_MANIFEST_URL AGENT_TRACKER_UPDATE_SCRIPT AGENT_TRACKER_UPDATE_STATE_PATH; do
-  if ! grep -q "^${field}=" "$ENV_FILE" 2>/dev/null; then
-    case "$field" in
-      AGENT_TRACKER_UPDATE_ENABLED) echo "AGENT_TRACKER_UPDATE_ENABLED=true" >> "$ENV_FILE" ;;
-      AGENT_TRACKER_UPDATE_MANIFEST_URL) echo "AGENT_TRACKER_UPDATE_MANIFEST_URL=https://github.com/yee94/runmark/releases/latest/download/server-manifest.json" >> "$ENV_FILE" ;;
-      AGENT_TRACKER_UPDATE_SCRIPT) echo "AGENT_TRACKER_UPDATE_SCRIPT=/opt/runmark-updater/update.sh" >> "$ENV_FILE" ;;
-      AGENT_TRACKER_UPDATE_STATE_PATH) echo "AGENT_TRACKER_UPDATE_STATE_PATH=/opt/runmark-updater/update-state.json" >> "$ENV_FILE" ;;
-    esac
-    echo "==> Added ${field} to ${ENV_FILE}"
-  fi
-done
-
 mkdir -p "$APP_ROOT/packages/server/data"
 
 echo "==> Installing dependencies..."
@@ -72,49 +59,7 @@ systemctl daemon-reload
 systemctl enable agent-tracker
 systemctl restart agent-tracker
 
-# ============================================================
-# 安装自动更新器
-# ============================================================
-UPDATER_ROOT="/opt/runmark-updater"
-UPDATER_SCRIPT="$UPDATER_ROOT/update.sh"
-
-echo "==> Installing auto-updater to $UPDATER_ROOT"
-
-mkdir -p "$UPDATER_ROOT"
-mkdir -p "$UPDATER_ROOT/staging"
-mkdir -p "$UPDATER_ROOT/backups"
-
-# 安装更新脚本（root 所有）
-cp "$APP_ROOT/deploy/runmark-update.sh" "$UPDATER_SCRIPT"
-chown root:root "$UPDATER_SCRIPT"
-chmod 700 "$UPDATER_SCRIPT"
-
-# 确保目录权限
-chown -R root:root "$UPDATER_ROOT"
-chmod 755 "$UPDATER_ROOT"
-chmod 755 "$UPDATER_ROOT/staging"
-chmod 755 "$UPDATER_ROOT/backups"
-
-# 初始化状态文件（如果不存在）
-if [ ! -f "$UPDATER_ROOT/update-state.json" ]; then
-  "$BUN_INSTALL" -e "
-    const fs = require('fs');
-    fs.writeFileSync('${UPDATER_ROOT}/update-state.json', JSON.stringify({
-      phase: 'idle',
-      version: null,
-      startedAt: null,
-      completedAt: null,
-      error: null
-    }, null, 2), 'utf-8');
-  "
-  chown root:root "$UPDATER_ROOT/update-state.json"
-  chmod 644 "$UPDATER_ROOT/update-state.json"
-fi
-
-echo "==> Auto-updater installed: $UPDATER_SCRIPT"
-echo "    手动触发: bash $UPDATER_SCRIPT --manifest-url <url> --expected-version <ver>"
-echo "    状态文件: $UPDATER_ROOT/update-state.json"
-echo "    备份目录: $UPDATER_ROOT/backups"
+echo "==> Runmark Server 仅支持手动升级，升级前请先备份数据和配置。"
 
 sleep 2
 systemctl status agent-tracker --no-pager || true

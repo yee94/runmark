@@ -14,7 +14,6 @@ import {
   type SpawnResult,
   type UpdateState,
   type UpdatePhase,
-  type TriggerUpdateParams,
 } from "../src/services/update";
 import { getServerVersion } from "../src/config";
 
@@ -510,6 +509,22 @@ describe("triggerUpdate", () => {
   const mockLog = noopLog;
   const mockPlatform = "linux" as NodeJS.Platform;
 
+  it("rejects a manual release before writing state or scheduling installation", async () => {
+    const manifest = await manifestResponse("2.0.0").json();
+    let scheduled = false;
+    const result = await triggerUpdate({
+      targetVersion: "2.0.0", currentVersion: "1.0.0", enabled: true,
+      manifestUrl: "https://example.com/manifest.json", updateScript: "/opt/runmark-updater/update.sh",
+      statePath: "/tmp/state.json", log: mockLog, platform: mockPlatform, readFile: mockReadFile,
+      fetchFn: async () => Response.json({ ...manifest, manualOnly: true }),
+      fileExists: mockFileExists, fileExecutable: mockFileExecutable,
+      writeFile: () => { scheduled = true; },
+      spawnFn: async () => { scheduled = true; return {success:true,exitCode:0}; },
+    });
+    expect(result).toMatchObject({ok:false,code:409});
+    expect(scheduled).toBe(false);
+  });
+
   it("returns error when update not enabled", async () => {
     const result = await triggerUpdate({
       targetVersion: "2.0.0",
@@ -825,7 +840,7 @@ describe("triggerUpdate", () => {
 });
 
 // ============================================================================
-// Direct route tests (injecting triggerFn to assert 202 + response fields)
+// Manual update route contract
 // ============================================================================
 
 const integrationLog = {
@@ -857,46 +872,17 @@ const routeConfig: ServerConfig = {
   updateStatePath: "/tmp/update-state-test.json",
 };
 
-describe("Update route (direct, injected triggerFn)", () => {
-  it("POST /v1/system-update returns 202 with injected success result", async () => {
-    const successTrigger = async (_params: TriggerUpdateParams) => ({
-      ok: true as const,
-      phase: "downloading" as const,
-      version: "2.0.0",
-      message: "Update to 2.0.0 has been scheduled.",
+describe("Manual update route", () => {
+  for (const updateEnabled of [true, false]) {
+    it(`rejects installation with update checks enabled=${updateEnabled}`, async () => {
+      const route = createUpdateRoute({ ...routeConfig, updateEnabled }, integrationLog);
+      const res = await route.request("/v1/system-update", {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ version: "2.0.0" }),
+      });
+      expect(res.status).toBe(409);
+      expect(await res.json()).toMatchObject({ manualOnly: true, error: expect.stringContaining("手动升级") });
     });
-
-    const routeApp = createUpdateRoute(routeConfig, integrationLog, successTrigger);
-    const res = await routeApp.request("/v1/system-update", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ version: "2.0.0" }),
-    });
-    expect(res.status).toBe(202);
-    const body = await res.json();
-    expect(body.ok).toBe(true);
-    expect(body.phase).toBe("downloading");
-    expect(body.version).toBe("2.0.0");
-    expect(body.message).toContain("scheduled");
-  });
-
-  it("POST /v1/system-update returns error code from injected failure", async () => {
-    const failTrigger = async (_params: TriggerUpdateParams) => ({
-      ok: false as const,
-      error: "Manifest fetch failed: Network error",
-      code: 502,
-    });
-
-    const routeApp = createUpdateRoute(routeConfig, integrationLog, failTrigger);
-    const res = await routeApp.request("/v1/system-update", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ version: "2.0.0" }),
-    });
-    expect(res.status).toBe(502);
-    const body = await res.json();
-    expect(body.error).toContain("Network error");
-  });
+  }
 
   it("POST /v1/system-update returns 400 without version field", async () => {
     const routeApp = createUpdateRoute(routeConfig, integrationLog);
@@ -917,63 +903,6 @@ describe("Update route (direct, injected triggerFn)", () => {
     expect(res.status).toBe(400);
   });
 
-  it("POST /v1/system-update returns 500 on state write failure (injected writeFile throws)", async () => {
-    const throwingTrigger = async (params: TriggerUpdateParams) => {
-      return triggerUpdate({
-        ...params,
-        enabled: true,
-        fetchFn: () => Promise.resolve(manifestResponse("2.0.0")),
-        readFile: () => null,
-        writeFile: () => { throw new Error("ENOSPC: no space left on device"); },
-        fileExists: () => true,
-        fileExecutable: () => true,
-        spawnFn: () => Promise.resolve({ success: true, exitCode: 0 }),
-        platform: "linux" as NodeJS.Platform,
-      });
-    };
-
-    const routeApp = createUpdateRoute(routeConfig, integrationLog, throwingTrigger);
-    const res = await routeApp.request("/v1/system-update", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ version: "2.0.0" }),
-    });
-    expect(res.status).toBe(500);
-    const body = await res.json();
-    expect(body.error).toContain("Failed to write update state");
-  });
-
-  it("POST /v1/system-update spawn failure with writeFile also throwing returns 500 (error state write is best-effort)", async () => {
-    let writeCount = 0;
-    const throwingTrigger = async (params: TriggerUpdateParams) => {
-      return triggerUpdate({
-        ...params,
-        enabled: true,
-        fetchFn: () => Promise.resolve(manifestResponse("2.0.0")),
-        readFile: () => null,
-        writeFile: () => {
-          writeCount++;
-          throw new Error("Disk full");
-        },
-        fileExists: () => true,
-        fileExecutable: () => true,
-        spawnFn: () => Promise.resolve({ success: false, exitCode: 1, error: "Permission denied" }),
-        platform: "linux" as NodeJS.Platform,
-      });
-    };
-
-    const routeApp = createUpdateRoute(routeConfig, integrationLog, throwingTrigger);
-    const res = await routeApp.request("/v1/system-update", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ version: "2.0.0" }),
-    });
-    expect(res.status).toBe(500);
-    const body = await res.json();
-    expect(body.error).toContain("Failed to write update state");
-    expect(writeCount).toBe(1);
-  });
-
   it("GET /v1/system-update/check returns sensible fields", async () => {
     const routeApp = createUpdateRoute(
       { ...routeConfig, updateEnabled: false },
@@ -983,6 +912,7 @@ describe("Update route (direct, injected triggerFn)", () => {
     expect(res.status).toBe(200);
     const body = await res.json();
     expect(body.enabled).toBe(false);
+    expect(body.manualOnly).toBe(true);
     expect(body.currentVersion).toBeDefined();
     expect(body.available).toBe(false);
   });
@@ -993,6 +923,7 @@ describe("Update route (direct, injected triggerFn)", () => {
     expect(res.status).toBe(200);
     const body = await res.json();
     expect(body.enabled).toBe(true);
+    expect(body.manualOnly).toBe(true);
     expect(body.phase).toBeDefined();
     expect(typeof body.currentVersion).toBe("string");
   });
@@ -1098,17 +1029,17 @@ describe("Update API route integration (createApp)", () => {
     expect(res.status).toBe(400);
   });
 
-  it("POST /v1/system-update returns 400 when update is disabled", async () => {
+  it("POST /v1/system-update requires manual installation even with checks disabled", async () => {
     const { app: disabledApp } = createApp({ ...testConfig, updateEnabled: false });
     const res = await disabledApp.request("/v1/system-update", {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-API-Key": "test-update-key" },
       body: JSON.stringify({ version: "2.0.0" }),
     });
-    expect(res.status).toBe(400);
+    expect(res.status).toBe(409);
   });
 
-  it("POST /v1/system-update with Cookie passes auth and reaches triggerUpdate (not 401)", async () => {
+  it("POST /v1/system-update with Cookie returns manual instructions", async () => {
     const loginRes = await app.request("/auth/login", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -1124,6 +1055,7 @@ describe("Update API route integration (createApp)", () => {
       },
       body: JSON.stringify({ version: "2.0.0" }),
     });
-    expect(res.status).not.toBe(401);
+    expect(res.status).toBe(409);
+    expect((await res.json()).manualOnly).toBe(true);
   });
 });

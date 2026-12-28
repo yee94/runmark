@@ -1,5 +1,5 @@
 import type { Database } from "bun:sqlite";
-import { PAYLOAD_TABLES, externalizePayloads, initializePayloadStorage, payloadsEnabled, readPayload, validatePayloadRef, type PayloadRef, type PayloadTable } from "./payloads";
+import { PAYLOAD_TABLES, externalizePayloads, initializePayloadStorage, payloadBatch, payloadsEnabled, readPayload, validatePayloadRef, type PayloadRef, type PayloadTable } from "./payloads";
 
 export function migratePayloads(db: Database, batchSize = 500, maxBatches = Infinity, skipCompleted = false) {
   initializePayloadStorage(db);
@@ -17,10 +17,10 @@ export function migratePayloads(db: Database, batchSize = 500, maxBatches = Infi
       const rows = db.query(`SELECT rowid AS cursor, id FROM ${table} WHERE rowid>? ORDER BY rowid LIMIT ?`).all(cursor, batchSize) as { cursor: number; id: string | number }[];
       if (!rows.length) break;
       if (batches >= maxBatches) return { complete: false, processed, externalized };
-      db.transaction(() => {
+      payloadBatch(db, () => {
         for (const row of rows) externalized += externalizePayloads(db, table, row.id);
         db.query("INSERT OR REPLACE INTO payload_migrations VALUES (?, ?)").run(table, rows.at(-1)!.cursor);
-      }).immediate();
+      });
       processed += rows.length;
       batches++;
     }

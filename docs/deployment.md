@@ -1,23 +1,45 @@
-# Runmark Server 部署与更新
+# Runmark Server 手动升级
 
-## 概述
+**Server 1.0.0 不支持自动安装。** 旧版后台如仍显示「立即更新」，请勿点击。升级服务端不会自动转换历史数据库，旧库可以继续使用。
 
-服务端部署、客户端接入与健康检查见仓库根目录 [README.md](../README.md)。Docker 见 [docker.md](docker.md)。CI 发布见根目录 [DEPLOY.md](../DEPLOY.md)。
+## 升级步骤
+
+1. 从 [GitHub Release](https://github.com/yee94/runmark/releases) 下载同一版本的 `agent-tracker-server-v1.0.0.tar.gz` 和 `.sha256` 文件。Docker 部署按[镜像升级说明](docker.md#升级)操作，同时保留以下备份和验证步骤。
+2. 在独立目录校验并解压安装包，确认依赖安装成功。保留原部署目录以便回退。以下命令适用于 Linux。
+
+```sh
+sha256sum -c agent-tracker-server-v1.0.0.tar.gz.sha256
+mkdir runmark-v1.0.0
+tar -xzf agent-tracker-server-v1.0.0.tar.gz -C runmark-v1.0.0
+cd runmark-v1.0.0/agent-tracker-server
+bun install --production --frozen-lockfile
+```
+
+3. 等待后台任务结束，暂停采集并停止旧服务。备份 `.env`、服务配置、数据库及同名 `-wal`、`-shm` 文件、整个 `.payloads` 目录和已配置的设备私有目录。核实实际数据库路径，尤其注意相对路径以服务工作目录为准。
+4. 将服务切换到新目录下的 `packages/server`，保留原来的环境配置和数据路径。如果数据在旧部署目录内，使用完整副本或明确指定原数据的绝对路径。只启动一个使用该数据库的服务进程，启动命令为 `bun src/index.ts`。使用 systemd 时同步核对 `WorkingDirectory`、`ExecStart` 和 `EnvironmentFile`，重载配置后启动原服务。
+5. 检查 `/health` 返回 `status=ok` 和 `version=1.0.0`，核对历史对话、用量与配置后再恢复采集。如验证失败，在恢复写入前停掉新服务并恢复原代码与完整备份。恢复写入后不要直接用旧快照覆盖新数据。
+
+后续可按[分块存储与回退](packed-storage.md)单独执行存储转换。已经转换的数据库不能直接交给 0.x 版本使用。
+
+## 版本通知
+
+`RUNMARK_UPDATE_ENABLED` 默认开启远程版本检查，设为 `false` 可关闭检查。即使旧配置开启了更新，1.0.0 也不会调度安装脚本。默认清单地址为 `https://github.com/yee94/runmark/releases/latest/download/server-manifest.json`。
 
 ## Manifest 协议（schemaVersion 1）
 
-自动更新器读取 `AGENT_TRACKER_UPDATE_MANIFEST_URL` 指向的 JSON：
+版本检查读取 `RUNMARK_UPDATE_MANIFEST_URL` 指向的 JSON：
 
 ```json
 {
   "schemaVersion": 1,
-  "version": "0.2.27",
-  "publishedAt": "2026-08-12T08:00:00.000Z",
-  "notes": "...",
+  "version": "1.0.0",
+  "publishedAt": "2026-12-28T08:00:00.000Z",
+  "manualOnly": true,
+  "downloadBytes": 123456,
+  "notes": "请手动升级。",
   "artifact": {
-    "url": "https://github.com/yee94/runmark/releases/download/server-v0.2.27/agent-tracker-server-v0.2.27.tar.gz",
-    "sha256": "abc123...",
-    "size": 123456
+    "url": "https://github.com/yee94/runmark/releases/download/server-v1.0.0/agent-tracker-server-v1.0.0.tar.gz",
+    "sha256": "abc123..."
   }
 }
 ```
@@ -28,36 +50,4 @@
 https://github.com/yee94/runmark/releases/latest/download/server-manifest.json
 ```
 
-## 自动更新器
-
-### 环境变量
-
-| 变量 | 默认值 |
-|------|--------|
-| `AGENT_TRACKER_UPDATE_ENABLED` | `true` |
-| `AGENT_TRACKER_UPDATE_MANIFEST_URL` | GitHub Release latest `server-manifest.json` |
-| `AGENT_TRACKER_UPDATE_SCRIPT` | `/opt/runmark-updater/update.sh` |
-| `AGENT_TRACKER_UPDATE_STATE_PATH` | `/opt/runmark-updater/update-state.json` |
-
-### 更新流程
-
-Phase: `downloading` → `verifying` → `installing` → `backing_up` → `restarting` → `health_check` → `completed`
-
-任何停止服务后的失败进入 `rolling_back` → `rolled_back`（保证服务最终启动）。
-
-### 手动触发
-
-```bash
-bash /opt/runmark-updater/update.sh \
-  --manifest-url https://github.com/yee94/runmark/releases/latest/download/server-manifest.json \
-  --expected-version 0.2.28
-```
-
-## 安全特性
-
-- `APP_ROOT` 含 `.git` 时拒绝执行（防止误操作仓库）
-- flock 独占锁，缺失时 fail-closed
-- SHA-256 完整性校验，下载大小限制
-- 日志脱敏 API Key/Token
-- 备份代码 + DB（含 wal/shm），回滚先清后恢复
-- 状态文件原子写（mv 临时文件）
+清单省略可选的 `artifact.size`。旧版后台仍能展示版本说明，旧版安装脚本会在下载前停止。

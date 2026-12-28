@@ -2,7 +2,8 @@ import { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
 import { closeSync, existsSync, fsyncSync, mkdirSync, openSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { deflateRawSync, inflateRawSync } from "node:zlib";
+import { initializeShard, shardReader, verifyShard, writeEntries } from "./payload-blocks";
+import { eventBody } from "./event-blocks";
 
 export const PAYLOAD_TABLES = {
   tool_calls: { time: "created_at", fields: ["args", "output_metadata", "output_text"] },
@@ -67,34 +68,65 @@ function monthOf(value: string): string {
   return new Date(date.getTime() + 8 * 3600_000).toISOString().slice(0, 7);
 }
 
-function savePayload(db: Database, month: string, text: string): { hash: string; bytes: number } {
+type Pending = { packed: boolean; months: Map<string, Map<string, Buffer>> };
+const batches = new WeakMap<Database, Pending>();
+
+export function packedStorage(db: Database) {
+  return batches.get(db)?.packed ?? !!db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='runmark_packed_storage'").get();
+}
+
+/** 事件仍各用一个 savepoint。所有正文先持久化，最后才允许主库提交引用。 */
+export function payloadBatch<T>(db: Database, run: () => T): T {
+  if (batches.has(db) || !payloadsEnabled(db)) return run();
+  return db.transaction(() => {
+    const pending: Pending = { packed: packedStorage(db), months: new Map() };
+    batches.set(db, pending);
+    try {
+      const result = run();
+      for (const [month, entries] of pending.months) persist(db, month, entries);
+      return result;
+    } finally { batches.delete(db); }
+  }).immediate();
+}
+
+function persist(db: Database, month: string, entries: Map<string, Buffer>) {
   const path = shardPath(db, month);
-  if (!existsSync(path) && db.query("SELECT 1 FROM payload_refs WHERE month=? LIMIT 1").get(month)) throw new Error(`Missing payload shard: ${month}`);
   mkdirSync(`${databasePath(db)}.payloads`, { recursive: true });
   const shard = new Database(path, { create: true });
   try {
-    shard.exec(`PRAGMA synchronous=FULL;
-      CREATE TABLE IF NOT EXISTS payloads (hash TEXT PRIMARY KEY, bytes INTEGER NOT NULL, codec TEXT NOT NULL, body BLOB NOT NULL);`);
-    const raw = Buffer.from(text);
-    const hash = digest(raw);
-    shard.query("INSERT OR IGNORE INTO payloads VALUES (?, ?, 'deflate', ?)").run(hash, raw.length, deflateRawSync(raw));
-    const ref = { hash, bytes: raw.length };
-    // 已存在的内容也校验，不能把新引用提交到一个损坏的 payload。
-    readShardPayload(shard, { month, ...ref });
+    shard.exec("PRAGMA synchronous=FULL; PRAGMA busy_timeout=5000");
+    const packed = packedStorage(db);
+    shard.transaction(() => {
+      initializeShard(shard, packed);
+      const exists = shard.query("SELECT 1 FROM payloads WHERE hash=?");
+      const fresh = [];
+      for (const [hash, raw] of entries) if (!exists.get(hash)) fresh.push({ hash, raw });
+      writeEntries(shard, fresh, packed);
+      // 已存在的内容也校验，不能把新引用提交到一个损坏的 payload。
+      const read = shardReader(shard);
+      for (const [hash, raw] of entries) read({ month, hash, bytes: raw.length });
+    }).immediate();
     for (const directory of [dirname(path), dirname(dirname(path))]) {
       const fd = openSync(directory, "r");
       try { fsyncSync(fd); } finally { closeSync(fd); }
     }
-    return ref;
   } finally { shard.close(); }
 }
 
+function savePayload(db: Database, month: string, text: string) {
+  const batch = batches.get(db)?.months;
+  if (!batch?.has(month) && !existsSync(shardPath(db, month)) && db.query("SELECT 1 FROM payload_refs WHERE month=? LIMIT 1").get(month)) throw new Error(`Missing payload shard: ${month}`);
+  const raw = Buffer.from(text);
+  const hash = digest(raw);
+  const entries = batch?.get(month) ?? new Map<string, Buffer>();
+  entries.set(hash, raw);
+  if (batch) batch.set(month, entries);
+  else persist(db, month, entries);
+  return { hash, bytes: raw.length };
+}
+
 export function readShardPayload(shard: Database, ref: Pick<PayloadRef, "month" | "hash" | "bytes">): string {
-  const row = shard.query("SELECT bytes, codec, body FROM payloads WHERE hash=?").get(ref.hash) as { bytes: number; codec: string; body: Uint8Array } | null;
-  if (!row || row.codec !== "deflate" || row.bytes !== ref.bytes) throw new Error(`Missing or invalid payload: ${ref.month}/${ref.hash}`);
-  const raw = inflateRawSync(row.body, { maxOutputLength: Math.max(1, ref.bytes) });
-  if (raw.length !== ref.bytes || digest(raw) !== ref.hash) throw new Error(`Payload checksum mismatch: ${ref.month}/${ref.hash}`);
-  return raw.toString("utf8");
+  return shardReader(shard)(ref).toString("utf8");
 }
 
 export function validatePayloadRef(db: Database, ref: PayloadRef): void {
@@ -105,6 +137,8 @@ export function validatePayloadRef(db: Database, ref: PayloadRef): void {
 }
 
 export function readPayload(db: Database, ref: PayloadRef): string {
+  const pending = batches.get(db)?.months.get(ref.month)?.get(ref.hash);
+  if (pending) return pending.toString("utf8");
   const path = shardPath(db, ref.month);
   if (!existsSync(path)) throw new Error(`Missing payload shard: ${ref.month}`);
   const shard = new Database(path, { readonly: true });
@@ -113,15 +147,16 @@ export function readPayload(db: Database, ref: PayloadRef): string {
 
 /** 引用在主库事务中提交；不可变正文先独立落盘，失败最多留下无引用正文。 */
 export function externalizePayloads(db: Database, table: PayloadTable, id: string | number): number {
-  if (!payloadsEnabled(db)) return 0;
+  if (!batches.has(db) && !payloadsEnabled(db)) return 0;
   return db.transaction(() => {
     const row = db.query(`SELECT * FROM ${table} WHERE id=?`).get(id) as Record<string, any> | null;
     if (!row) return 0;
+    const threshold = table === "tool_calls" && packedStorage(db) ? 1024 : THRESHOLD;
     let count = 0;
     for (const field of PAYLOAD_TABLES[table].fields) {
-      if (db.query("SELECT 1 FROM payload_refs WHERE table_name=? AND row_id=? AND field=?").get(table, String(id), field)) continue;
       const text = row[field];
-      if (typeof text !== "string" || Buffer.byteLength(text) < THRESHOLD) continue;
+      if (typeof text !== "string" || Buffer.byteLength(text) < threshold) continue;
+      if (db.query("SELECT 1 FROM payload_refs WHERE table_name=? AND row_id=? AND field=?").get(table, String(id), field)) continue;
       let timestamp = row[PAYLOAD_TABLES[table].time];
       let placeholder: string | null = null;
       if (table === "ingest_events") {
@@ -142,6 +177,51 @@ export function externalizePayloads(db: Database, table: PayloadTable, id: strin
   })();
 }
 
+/** 分页结果共享读快照和月库连接，只查询该页实际选择的列。 */
+export function hydrateTools<T extends { id: string }>(db: Database, rows: T[]): T[] {
+  if (!rows.length || !hasPayloadCatalog(db)) return rows;
+  const fields = PAYLOAD_TABLES.tool_calls.fields.filter(field => Object.hasOwn(rows[0], field));
+  if (!fields.length) return rows;
+  return db.transaction(() => {
+    const result = rows.map(row => ({ ...row }));
+    const byId = new Map(result.map(row => [row.id, row]));
+    const months = new Map<string, PayloadRef[]>();
+    for (let i = 0; i < rows.length; i += 400) {
+      const ids = rows.slice(i, i + 400).map(row => row.id);
+      const params = ids.map(() => "?").join(",");
+      const current = db.query(`SELECT id,${fields.join(",")} FROM tool_calls WHERE id IN (${params})`).all(...ids) as T[];
+      for (const row of current) Object.assign(byId.get(row.id)!, row);
+      const refs = db.query(`SELECT * FROM payload_refs WHERE table_name='tool_calls' AND row_id IN (${params})`).all(...ids) as PayloadRef[];
+      for (const ref of refs) {
+        if (!fields.some(field => field === ref.field)) continue;
+        if (!months.has(ref.month)) months.set(ref.month, []);
+        months.get(ref.month)!.push(ref);
+      }
+    }
+    for (const [month, refs] of months) {
+      const path = shardPath(db, month);
+      if (!existsSync(path)) throw new Error(`Missing payload shard: ${month}`);
+      const shard = new Database(path, { readonly: true });
+      try {
+        const read = shardReader(shard);
+        // 主库按工具 UUID 返回引用。大页按月库写入顺序读取，避免同一块在有限缓存中反复淘汰。
+        if (refs.length > 32 && packedStorage(db)) {
+          const positions = new Map<string, number>();
+          const lookup = shard.query<{ hash: string; rid: number }, [string]>(
+            "SELECT hash,rowid AS rid FROM payloads WHERE hash IN (SELECT value FROM json_each(?))");
+          for (let i = 0; i < refs.length; i += 500) {
+            const hashes = refs.slice(i, i + 500).map(ref => ref.hash);
+            for (const row of lookup.iterate(JSON.stringify(hashes))) positions.set(row.hash, row.rid);
+          }
+          refs.sort((a, b) => (positions.get(a.hash) ?? 0) - (positions.get(b.hash) ?? 0));
+        }
+        for (const ref of refs) Object.assign(byId.get(ref.row_id)!, { [ref.field]: read(ref).toString("utf8") });
+      } finally { shard.close(); }
+    }
+    return result;
+  })();
+}
+
 /** 只还原调用方选出的字段，避免列表查询意外加载全部正文。 */
 export function hydratePayloads<T>(db: Database, table: PayloadTable, row: T): T {
   if (!row || !hasPayloadCatalog(db)) return row;
@@ -154,24 +234,34 @@ export function hydratePayloads<T>(db: Database, table: PayloadTable, row: T): T
     if (current) Object.assign(result, current);
     const refs = db.query("SELECT * FROM payload_refs WHERE table_name=? AND row_id=?").all(table, String(result.id)) as PayloadRef[];
     for (const ref of refs) if (Object.hasOwn(result, ref.field)) result[ref.field] = readPayload(db, ref);
+    if (table === "ingest_events" && !refs.length && typeof result.event_json === "string") result.event_json = eventBody(db, Number(result.id), result.event_json);
     return result as T;
   })();
 }
 
 /** 月库正文仍使用 SQLite LIKE，保留转义符及大小写语义，匹配后再应用 LIMIT。 */
 export function searchToolPayloads(db: Database, sessionId: string, like: string, limit: number) {
+  type Tool = { id: string; tool_name: string; output_title: string | null; output_text: string | null; created_at: string };
   const external = hasPayloadCatalog(db) ? "OR EXISTS (SELECT 1 FROM payload_refs r WHERE r.table_name='tool_calls' AND r.row_id=tool_calls.id AND r.field='output_text')" : "";
-  const candidates = db.query(`SELECT id, tool_name, output_title, output_text, created_at FROM tool_calls
+  const candidates = db.query<Tool, [string, string, string, string]>(`SELECT id, tool_name, output_title, output_text, created_at FROM tool_calls
     WHERE session_id=? AND (tool_name LIKE ? ESCAPE '\\' OR IFNULL(output_title,'') LIKE ? ESCAPE '\\'
     OR IFNULL(output_text,'') LIKE ? ESCAPE '\\' ${external}) ORDER BY created_at ASC`);
-  const matches: Array<{ id: string; tool_name: string; output_title: string | null; output_text: string | null; created_at: string }> = [];
-  for (const candidate of candidates.iterate(sessionId, like, like, like)) {
-    const row = hydratePayloads(db, "tool_calls", candidate) as typeof matches[number];
-    const matched = db.query("SELECT (? LIKE ? ESCAPE '\\' OR IFNULL(?,'') LIKE ? ESCAPE '\\' OR IFNULL(?,'') LIKE ? ESCAPE '\\') AS matched")
-      .get(row.tool_name, like, row.output_title, like, row.output_text, like) as { matched: number };
-    if (matched.matched) matches.push(row);
-    if (matches.length >= limit) break;
+  const matches: Tool[] = [], page: Tool[] = [];
+  const predicate = db.query("SELECT (? LIKE ? ESCAPE '\\' OR IFNULL(?,'') LIKE ? ESCAPE '\\' OR IFNULL(?,'') LIKE ? ESCAPE '\\') AS matched");
+  function flush() {
+    for (const row of hydrateTools(db, page)) {
+      const matched = predicate.get(row.tool_name, like, row.output_title, like, row.output_text, like) as { matched: number };
+      if (matched.matched) matches.push(row);
+      if (matches.length >= limit) break;
+    }
+    page.length = 0;
   }
+  for (const candidate of candidates.iterate(sessionId, like, like, like)) {
+    page.push(candidate);
+    if (page.length === 32) flush();
+    if (matches.length >= limit) return matches;
+  }
+  if (page.length) flush();
   return matches;
 }
 
@@ -191,10 +281,9 @@ export function verifyPayloads(db: Database, expectedForeignKeys?: { count: numb
     try {
       shard.exec("PRAGMA busy_timeout=5000");
       if ((shard.query("PRAGMA quick_check").get() as any).quick_check !== "ok") throw new Error(`Corrupt shard: ${month}`);
-      for (const ref of refs.filter(ref => ref.month === month)) {
-        validatePayloadRef(db, ref);
-        readShardPayload(shard, ref);
-      }
+      const required = refs.filter(ref => ref.month === month);
+      for (const ref of required) validatePayloadRef(db, ref);
+      verifyShard(shard, required);
     } finally { shard.close(); }
   }
   if ((db.query("PRAGMA quick_check").get() as any).quick_check !== "ok") throw new Error("Corrupt main database");

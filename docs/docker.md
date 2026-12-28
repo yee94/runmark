@@ -162,12 +162,12 @@ docker compose ps
 | `AGENT_TRACKER_LLM_MODEL` | 空 | Agent 默认模型 |
 | `AGENT_TRACKER_AGENT_THROTTLE_MS` | `600000` | Agent 自动触发最小间隔，单位毫秒 |
 | `AGENT_TRACKER_AGENT_AUTO_RUN_ENABLED` | `true` | Ingest 后自动调度 Agent |
-| `AGENT_TRACKER_UPDATE_ENABLED` | `false` | 容器内文件式自动更新开关 |
-| `AGENT_TRACKER_UPDATE_MANIFEST_URL` | GitHub Release latest | 文件式更新 manifest（Docker 默认关更新） |
+| `AGENT_TRACKER_UPDATE_ENABLED` | `false` | 远程版本检查开关，安装需手动完成 |
+| `AGENT_TRACKER_UPDATE_MANIFEST_URL` | `https://github.com/yee94/runmark/releases/latest/download/server-manifest.json` | 更新 manifest 地址 |
 | `AGENT_TRACKER_UPDATE_SCRIPT` | `/opt/runmark-updater/update.sh` | 文件式更新脚本路径 |
 | `AGENT_TRACKER_UPDATE_STATE_PATH` | `/app/data/update-state.json` | 更新状态持久化路径 |
 
-Docker 部署采用镜像版本升级，`AGENT_TRACKER_UPDATE_ENABLED=false` 保持容器文件系统与镜像一致。文件式更新器服务于 tar/systemd 部署。Cursor 同步启用示例：
+Docker 部署需手动切换镜像版本，保留原数据卷和环境配置。Cursor 同步启用示例：
 
 ```yaml
 environment:
@@ -195,16 +195,19 @@ docker start runmark
 
 ## 升级
 
+先停写并按上节备份数据卷和环境配置。确认备份可用后，手动切换到目标镜像，沿用原来的卷和挂载路径。
+
 ```bash
-docker pull ghcr.io/yee94/runmark/runmark-server:0.2.28
-docker rm -f runmark
+docker pull ghcr.io/yee94/runmark/runmark-server:1.0.0
+docker stop runmark
+docker rm runmark
 docker run -d \
   --name runmark \
   --restart unless-stopped \
   -p 3456:3456 \
   -v runmark-data:/app/data \
   --env-file ./runmark.env \
-  ghcr.io/yee94/runmark/runmark-server:0.2.28
+  ghcr.io/yee94/runmark/runmark-server:1.0.0
 ```
 
 Compose 部署更新镜像版本后执行：

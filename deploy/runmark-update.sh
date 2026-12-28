@@ -339,6 +339,13 @@ MANIFEST_SIZE=$(wc -c < "$TMP_MANIFEST" 2>/dev/null | tr -d ' ')
 
 # ---- 4. verify manifest ----
 write_state "verifying" "$EXPECTED_VERSION"
+if "$BUN_BIN" -e 'const m=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.exit(m.manualOnly===true?0:1)' "$TMP_MANIFEST"; then
+  message='此版本仅支持手动升级，请先备份数据和配置。'
+  log ERROR "$message"
+  write_state "failed" "$EXPECTED_VERSION" "$message"
+  rm -f "$TMP_MANIFEST"
+  exit 1
+fi
 MANIFEST_VALIDATED=$("$BUN_BIN" -e "const fs=require('fs'),raw=fs.readFileSync('${TMP_MANIFEST}','utf-8');let m;try{m=JSON.parse(raw)}catch(e){process.exit(1)};if(m.schemaVersion!==1||!m.version||!m.artifact||!m.artifact.url||!m.artifact.sha256||typeof m.artifact.size!=='number')process.exit(1);if(!/^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?\$/.test(m.version))process.exit(1);if(m.version!=='${EXPECTED_VERSION}')process.exit(1);if(!/^[a-f0-9]{64}\$/.test(m.artifact.sha256))process.exit(1);if(!Number.isSafeInteger(m.artifact.size)||m.artifact.size<=0||m.artifact.size>${MAX_DOWNLOAD_SIZE})process.exit(1);let u;try{u=new URL(m.artifact.url)}catch(e){process.exit(1)};if(u.protocol!=='http:'&&u.protocol!=='https:')process.exit(1);if(u.username||u.password)process.exit(1);process.stdout.write(JSON.stringify(m));" 2>&1) || { log ERROR "Manifest validation failed"; write_state "failed" "$EXPECTED_VERSION" "Manifest validation failed"; exit 1; }
 
 ARTIFACT_URL=$("$BUN_BIN" -e "process.stdout.write(JSON.parse(require('fs').readFileSync('/dev/stdin','utf-8')).artifact.url)" <<< "$MANIFEST_VALIDATED")

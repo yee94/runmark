@@ -1,10 +1,11 @@
-import { component, computed, effect, signal } from 'eficy'
+import { batch, component, computed, effect, peek, signal } from 'eficy'
 
 const PanelGlass = globalThis.RunmarkGlass?.PanelGlass || (() => null)
 
 const GlassButton = globalThis.RunmarkGlass?.RunmarkButton || 'button'
 
 const CURSOR_CONFIG_ID = 'cursor-billing'
+const BRIDGE_ID = 'runmark-bridge'
 
 export function createSystemConfigPage(ctx) {
   const {
@@ -30,6 +31,814 @@ export function createSystemConfigPage(ctx) {
 
   const providers = signal([])
   const models = signal([])
+  const bridge = signal(null)
+  const bridgeNotice = signal('')
+  const bridgeNoticeTone = signal('info')
+  const bridgeAction = signal('')
+  const mergeRecords = signal(null)
+  const bridgeDeviceBusyId = signal('')
+  const inviteCode = signal('')
+  const inviteExpiresAt = signal('')
+  const inviteCopied = signal(false)
+  const inviteNow = signal(Date.now())
+  let inviteDevices = []
+  const joinCode = signal('')
+  const advancedOpen = signal(false)
+  const limitDraft = signal('')
+  const secondsDraft = signal('')
+  const settingsDirty = signal(false)
+  const removeDeviceTarget = signal(null)
+  const removeDeviceError = signal('')
+  const bridgeSelected = computed(() => selectedProviderId.value === BRIDGE_ID)
+  let bridgeLoading = false
+  let copyResetTimer = 0
+
+  function parseStrictInt(raw) {
+    const text = String(raw ?? '').trim()
+    if (!/^\d+$/.test(text)) return null
+    const num = Number(text)
+    return Number.isSafeInteger(num) ? num : null
+  }
+
+  function safeInt(val, min, max, fallback) {
+    const num = Number(val)
+    if (!Number.isInteger(num) || num < min || num > max) return fallback
+    return num
+  }
+
+  function formatBytes(bytes) {
+    const n = Math.max(0, Number(bytes) || 0)
+    if (n >= 1073741824) return (n / 1073741824).toFixed(2) + ' GiB'
+    if (n >= 1048576) return (n / 1048576).toFixed(1) + ' MiB'
+    if (n >= 1024) return Math.round(n / 1024) + ' KiB'
+    return n + ' B'
+  }
+
+  function formatBridgeTime(iso) {
+    if (!iso) return '暂无'
+    const dt = new Date(iso)
+    if (Number.isNaN(dt.getTime())) return '暂无'
+    const now = new Date()
+    const sameDay = dt.getFullYear() === now.getFullYear() && dt.getMonth() === now.getMonth() && dt.getDate() === now.getDate()
+    const hh = String(dt.getHours()).padStart(2, '0')
+    const mm = String(dt.getMinutes()).padStart(2, '0')
+    const ss = String(dt.getSeconds()).padStart(2, '0')
+    if (sameDay) return '今天 ' + hh + ':' + mm + ':' + ss
+    return `${dt.getFullYear()}/${String(dt.getMonth() + 1).padStart(2, '0')}/${String(dt.getDate()).padStart(2, '0')} ${hh}:${mm}`
+  }
+
+  function formatCountdown(ms) {
+    const sec = Math.max(0, Math.ceil(ms / 1000))
+    const m = Math.floor(sec / 60)
+    const s = sec % 60
+    return String(m).padStart(2, '0') + ':' + String(s).padStart(2, '0')
+  }
+
+  function progressSummary(item) {
+    if (item?.scanning) return {isBaseline:false,pct:0,primary:'合并历史',detail:'保留两端已有记录'}
+    if (item?.pending) return {isBaseline:false,pct:0,primary:`待上传 ${item.pending} 条`,detail:'本机已保存，连接后自动合并'}
+    const total = Math.max(0, Number(item?.total) || 0)
+    const bytes = Math.max(0, Number(item?.bytes) || 0)
+    if (total > 0) {
+      const pct = Math.min(100, Math.max(0, Math.round((bytes / total) * 100)))
+      return {
+        isBaseline: true,
+        pct,
+        primary: `首次同步 ${pct}%`,
+        detail: `${formatBytes(Math.min(bytes, total))} / ${formatBytes(total)}`,
+      }
+    }
+    const pending = item?.remaining ?? Math.max(0, (Number(item?.head) || 0) - (Number(item?.cursor) || 0))
+    if (pending > 0) {
+      return {
+        isBaseline: false,
+        pct: 0,
+        primary: `待同步 ${pending} 条`,
+        detail: item?.enabled === false ? '恢复后继续同步' : '正在接收更新',
+      }
+    }
+    if (item?.lastOk && !item.error && item.enabled && !/中断|重试/.test(item.phase)) {
+      return {
+        isBaseline: false,
+        pct: 100,
+        primary: '已同步',
+        detail: '暂无待同步变更',
+      }
+    }
+    return {
+      isBaseline: false,
+      pct: 0,
+      primary: item?.enabled === false ? '已暂停' : '等待连接',
+      detail: '连接后自动同步',
+    }
+  }
+
+  function bridgeStateClass(item, isPrimaryOverview = false) {
+    if (!item) return 'provider-config-state'
+    const phase = String(item.phase || '')
+    if (item.error || /中断|失败|异常|错误/.test(phase)) return 'provider-config-state provider-config-state--err'
+    if (/重试|过期/.test(phase)) return 'provider-config-state provider-config-state--warn'
+    if (item.enabled === false || /暂停|未配对|待配对/.test(phase)) return 'provider-config-state'
+    if (isPrimaryOverview) {
+      const devices = Array.isArray(item.devices) ? item.devices : []
+      if (item.lastOk || devices.some((d) => d.enabled && d.lastOk && !d.error) || /已连接|同步中|已同步|正常/.test(phase)) {
+        return 'provider-config-state provider-config-state--ok'
+      }
+      return 'provider-config-state'
+    }
+    if (item.lastOk || /已连接|同步中|已同步|校验基线|接收基线|生成基线/.test(phase)) {
+      return 'provider-config-state provider-config-state--ok'
+    }
+    return 'provider-config-state'
+  }
+
+  function syncSettingsDraftFromStatus(status, force = false) {
+    if (!status) return
+    if (!force && peek(settingsDirty)) return
+    batch(() => {
+      limitDraft.value = String(safeInt(status.limitKiB, 64, 16384, 512))
+      secondsDraft.value = String(safeInt(status.seconds, 1, 3600, 5))
+      settingsDirty.value = false
+    })
+  }
+
+  function applyBridgeStatus(status, { forceDraft = false } = {}) {
+    if (peek(inviteCode) && (!status.enabled || status.devices?.some(d => !inviteDevices.includes(d.id)))) {
+      inviteCode.value = ''
+      inviteExpiresAt.value = ''
+      setBridgeNotice(status.enabled ? '新设备已连接' : '')
+    }
+    bridge.value = status
+    syncSettingsDraftFromStatus(status, forceDraft)
+  }
+
+  function setBridgeNotice(message, tone = 'info') {
+    batch(() => {
+      bridgeNotice.value = message
+      bridgeNoticeTone.value = tone
+    })
+  }
+
+  async function postBridge(action, body = {}) {
+    const res = await apiFetch('/v1/bridge/' + action, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Runmark-Admin': 'bridge' },
+      body: JSON.stringify(body),
+    })
+    const data = await res.json().catch(() => ({}))
+    if (!res.ok) throw new Error(data.error || '操作失败，请稍后重试')
+    return data
+  }
+
+  async function loadBridge(silent = false) {
+    if (bridgeLoading) return
+    bridgeLoading = true
+    try {
+      const res = await apiFetch('/v1/bridge/status', { cache: 'no-store' })
+      if (res.status === 404) {
+        bridge.value = null
+        if (peek(selectedProviderId) === BRIDGE_ID) {
+          const fallback = peek(providers)[0]?.id || CURSOR_CONFIG_ID
+          selectedProviderId.value = fallback
+        }
+        return
+      }
+      if (!res.ok) {
+        if (!silent) setBridgeNotice('暂时无法读取同步状态', 'error')
+        return
+      }
+      const status = await res.json()
+      applyBridgeStatus(status)
+      if (peek(bridgeNoticeTone) === 'error' && peek(bridgeNotice) === '暂时无法读取同步状态') {
+        setBridgeNotice('', 'info')
+      }
+    } catch {
+      if (!silent) setBridgeNotice('暂时无法读取同步状态', 'error')
+    } finally {
+      bridgeLoading = false
+    }
+  }
+
+  effect(() => {
+    if (activeTab.value !== 'system-config') return
+    loadBridge(true)
+    const timer = setInterval(() => {
+      if (peek(activeTab) === 'system-config' && peek(bridgeSelected)) {
+        loadBridge(true)
+      }
+    }, 5000)
+    return () => clearInterval(timer)
+  })
+
+  effect(() => {
+    const expires = inviteExpiresAt.value
+    if (!expires) return
+    inviteNow.value = Date.now()
+    const timer = setInterval(() => {
+      const now = Date.now()
+      inviteNow.value = now
+      if (now >= new Date(expires).getTime()) clearInterval(timer)
+    }, 1000)
+    return () => clearInterval(timer)
+  })
+
+  async function createBridgeInvite() {
+    if (peek(bridgeAction)) return
+    bridgeAction.value = 'invite'
+    setBridgeNotice('', 'info')
+    try {
+      const data = await postBridge('invite', {})
+      inviteDevices = (peek(bridge)?.devices || []).map(d => d.id)
+      clearTimeout(copyResetTimer)
+      batch(() => {
+        inviteCode.value = data.code || ''
+        inviteExpiresAt.value = data.expiresAt || ''
+        inviteCopied.value = false
+        inviteNow.value = Date.now()
+      })
+      loadBridge(true)
+    } catch (err) {
+      setBridgeNotice(err.message || '生成配对码失败', 'error')
+    } finally {
+      bridgeAction.value = ''
+    }
+  }
+
+  async function copyInviteCode() {
+    const code = peek(inviteCode)
+    if (!code) return
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText(code)
+      } else {
+        const ta = document.createElement('textarea')
+        ta.value = code
+        ta.setAttribute('readonly', '')
+        ta.style.position = 'fixed'
+        ta.style.opacity = '0'
+        document.body.appendChild(ta)
+        ta.select()
+        const ok = document.execCommand('copy')
+        document.body.removeChild(ta)
+        if (!ok) throw new Error('copy failed')
+      }
+      inviteCopied.value = true
+      clearTimeout(copyResetTimer)
+      copyResetTimer = setTimeout(() => { inviteCopied.value = false }, 2200)
+    } catch {
+      setBridgeNotice('复制失败，请手动选中配对码复制', 'error')
+    }
+  }
+
+  async function submitJoinCode(e) {
+    if (e && typeof e.preventDefault === 'function') e.preventDefault()
+    const code = peek(joinCode).trim()
+    if (!code) {
+      setBridgeNotice('请先粘贴另一台设备生成的配对码', 'error')
+      return
+    }
+    if (peek(bridgeAction)) return
+    bridgeAction.value = 'join'
+    setBridgeNotice('', 'info')
+    try {
+      const status = await postBridge('join', { code })
+      batch(() => {
+        joinCode.value = ''
+        applyBridgeStatus(status, { forceDraft: true })
+      })
+      setBridgeNotice('配对成功，正在同步', 'ok')
+    } catch (err) {
+      setBridgeNotice(err.message || '配对失败，请确认配对码是否有效', 'error')
+    } finally {
+      bridgeAction.value = ''
+    }
+  }
+
+  async function triggerBridgeSync() {
+    if (peek(bridgeAction)) return
+    bridgeAction.value = 'sync'
+    setBridgeNotice('', 'info')
+    try {
+      const status = await postBridge('sync', {})
+      applyBridgeStatus(status)
+      setBridgeNotice('已触发立即同步', 'ok')
+    } catch (err) {
+      setBridgeNotice(err.message || '触发同步失败', 'error')
+    } finally {
+      bridgeAction.value = ''
+    }
+  }
+
+  async function toggleBridgeEnabled() {
+    const info = peek(bridge)
+    if (!info || peek(bridgeAction)) return
+    bridgeAction.value = 'toggle'
+    setBridgeNotice('', 'info')
+    try {
+      const nextEnabled = !info.enabled
+      const status = await postBridge('settings', {
+        limitKiB: safeInt(info.limitKiB, 64, 16384, 512),
+        seconds: safeInt(info.seconds, 1, 3600, 5),
+        enabled: nextEnabled,
+      })
+      applyBridgeStatus(status)
+      setBridgeNotice(nextEnabled ? '已恢复同步' : '已暂停同步', 'ok')
+    } catch (err) {
+      setBridgeNotice(err.message || '切换同步状态失败', 'error')
+    } finally {
+      bridgeAction.value = ''
+    }
+  }
+
+  function validateSettingsDraft(info) {
+    const replica = info?.role !== 'primary'
+    const limitKiB = parseStrictInt(limitDraft.value)
+    if (limitKiB === null || limitKiB < 64 || limitKiB > 16384) {
+      return { valid: false, message: '传输上限需为 64–16384 之间的整数（KiB/s）' }
+    }
+    if (replica) {
+      const seconds = parseStrictInt(secondsDraft.value)
+      if (seconds === null || seconds < 1 || seconds > 3600) {
+        return { valid: false, message: '同步间隔需为 1–3600 之间的整数（秒）' }
+      }
+      return { valid: true, limitKiB, seconds }
+    }
+    return { valid: true, limitKiB, seconds: safeInt(info?.seconds, 1, 3600, 5) }
+  }
+
+  async function saveBridgeSettings(e) {
+    if (e && typeof e.preventDefault === 'function') e.preventDefault()
+    const info = peek(bridge)
+    if (!info || peek(bridgeAction)) return
+    const check = validateSettingsDraft(info)
+    if (!check.valid) {
+      setBridgeNotice(check.message, 'error')
+      return
+    }
+    bridgeAction.value = 'settings'
+    setBridgeNotice('', 'info')
+    try {
+      const status = await postBridge('settings', {
+        limitKiB: check.limitKiB,
+        seconds: check.seconds,
+        enabled: Boolean(info.enabled),
+      })
+      applyBridgeStatus(status, { forceDraft: true })
+      setBridgeNotice('高级设置已保存', 'ok')
+    } catch (err) {
+      setBridgeNotice(err.message || '保存设置失败', 'error')
+    } finally {
+      bridgeAction.value = ''
+    }
+  }
+
+  async function mutateBridgeDevice(device, action) {
+    if (!device?.id || peek(bridgeDeviceBusyId)) return
+    bridgeDeviceBusyId.value = device.id
+    if (action === 'remove') removeDeviceError.value = ''
+    setBridgeNotice('', 'info')
+    try {
+      const status = await postBridge('device', { id: device.id, action })
+      applyBridgeStatus(status)
+      if (action === 'remove') {
+        removeDeviceTarget.value = null
+        removeDeviceError.value = ''
+        setBridgeNotice(`已移除设备「${device.name || '未命名设备'}」`, 'ok')
+      } else {
+        setBridgeNotice(action === 'pause' ? `已暂停「${device.name || '未命名设备'}」同步` : `已恢复「${device.name || '未命名设备'}」同步`, 'ok')
+      }
+    } catch (err) {
+      const msg = err.message || '设备操作失败'
+      if (action === 'remove') removeDeviceError.value = msg
+      else setBridgeNotice(msg, 'error')
+    } finally {
+      bridgeDeviceBusyId.value = ''
+    }
+  }
+
+  const BridgePanel = component(() => {
+    const info = bridge.value
+    if (!info) return null
+    const replica = info.role === 'replica'
+    const peer = info.role === 'peer'
+    const devices = Array.isArray(info.devices) ? info.devices : []
+    const paired = Boolean(info.paired)
+    const action = bridgeAction.value
+    const busy = Boolean(action)
+    const deviceBusy = bridgeDeviceBusyId.value
+    const statusClass = bridgeStateClass(info, !replica)
+
+    const code = inviteCode.value
+    const expiresAtMs = inviteExpiresAt.value ? new Date(inviteExpiresAt.value).getTime() : 0
+    const remainingMs = expiresAtMs ? Math.max(0, expiresAtMs - inviteNow.value) : 0
+    const inviteExpired = Boolean(code && expiresAtMs && remainingMs <= 0)
+
+    const settingsValidation = validateSettingsDraft(info)
+    const activeDeviceCount = devices.filter((d) => d.enabled).length
+    const replicaProg = progressSummary(info)
+
+    const limitEffective = safeInt(info.limitKiB, 64, 16384, 512)
+    const secondsEffective = safeInt(info.seconds, 1, 3600, 5)
+    const advancedSummary = replica || peer
+      ? `限速 ${limitEffective} KiB/s · 每 ${secondsEffective} 秒同步`
+      : `限速 ${limitEffective} KiB/s（所有设备共享）`
+
+    return (
+      <section className="provider-editor panel-card">
+        <PanelGlass />
+        <div className="provider-editor-head">
+          <div>
+            <div className="agent-editor-kicker">Runmark</div>
+            <h3>跨机同步</h3>
+            <p>
+              {peer ? '对话、记忆和事项会双向合并，并继续同步到双方已配对的其他设备。' : '对话、事项和记忆在已配对设备间端到端加密同步。'}
+            </p>
+          </div>
+          <span className={statusClass}>{info.phase || (info.enabled ? '已启用' : '已暂停')}</span>
+        </div>
+
+        {!replica ? (
+          <>
+            <div className="bridge-hero-card">
+              <div className="bridge-hero-top">
+                <div className="cursor-config-main">
+                  <ConfigIcon type="sync" />
+                  <div>
+                    <div className="cursor-config-title">配对新设备</div>
+                    <div className="cursor-config-sub">将配对码粘贴到另一台设备。每个码限用一次，10 分钟内有效。</div>
+                  </div>
+                </div>
+                <div className="bridge-hero-actions">
+                  {devices.length ? <GlassButton
+                    type="button"
+                    className="mock-action-btn"
+                    disabled={busy}
+                    onClick={() => toggleBridgeEnabled()}
+                  >
+                    {action === 'toggle' ? '处理中…' : (info.enabled ? '暂停同步' : '恢复同步')}
+                  </GlassButton> : null}
+                  <GlassButton
+                    type="button"
+                    className="mock-action-btn mock-action-btn--primary"
+                    disabled={busy || (!info.enabled && !!devices.length)}
+                    onClick={() => createBridgeInvite()}
+                  >
+                    {action === 'invite' ? '生成中…' : (code && !inviteExpired ? '重新生成' : '生成配对码')}
+                  </GlassButton>
+                </div>
+              </div>
+
+              {code ? (
+                <div className={'bridge-invite-box' + (inviteExpired ? ' bridge-invite-box--expired' : '')}>
+                  <div className="bridge-invite-code-row">
+                    <div
+                      className="bridge-code-display"
+                      tabIndex={0}
+                      role="textbox"
+                      aria-readonly="true"
+                      aria-label="一次性配对码"
+                      onClick={(e) => {
+                        const sel = window.getSelection()
+                        if (!sel) return
+                        const range = document.createRange()
+                        range.selectNodeContents(e.currentTarget)
+                        sel.removeAllRanges()
+                        sel.addRange(range)
+                      }}
+                    >
+                      {code}
+                    </div>
+                    <GlassButton
+                      type="button"
+                      className={'mock-action-btn' + (inviteCopied.value ? ' bridge-copy-btn--ok' : ' mock-action-btn--primary')}
+                      disabled={inviteExpired}
+                      onClick={() => copyInviteCode()}
+                    >
+                      {inviteCopied.value ? '已复制' : '复制配对码'}
+                    </GlassButton>
+                  </div>
+                  <div className="bridge-invite-meta">
+                    <span className="bridge-invite-timer">
+                      <i className={'bridge-dot' + (inviteExpired ? ' bridge-dot--warn' : ' bridge-dot--live')} />
+                      {inviteExpired
+                        ? '配对码已过期，请点击上方「生成配对码」重新获取'
+                        : `一次有效 · 剩余 ${formatCountdown(remainingMs)}`}
+                    </span>
+                    <button
+                      type="button"
+                      className="bridge-text-btn"
+                      onClick={() => {
+                        batch(() => {
+                          inviteCode.value = ''
+                          inviteExpiresAt.value = ''
+                          inviteCopied.value = false
+                        })
+                      }}
+                    >
+                      收起
+                    </button>
+                  </div>
+                </div>
+              ) : null}
+
+              {!info.enabled && devices.length ? (
+                <div className="bridge-inline-hint">所有设备已暂停同步。</div>
+              ) : null}
+            </div>
+
+            <div className="model-list-panel">
+              <div className="agent-block-head">
+                <SectionTitle
+                  title="已配对设备"
+                  subtitle={devices.length ? `共 ${devices.length} 台设备 · ${activeDeviceCount} 台已启用` : '在另一台设备粘贴配对码后，设备会显示在这里'}
+                />
+                {peer && devices.length > 0 ? <GlassButton className="mock-action-btn" disabled={busy || !info.enabled} onClick={() => triggerBridgeSync()}>立即同步</GlassButton> : null}
+              </div>
+
+              {devices.length ? (
+                <>
+                  <div className="bridge-device-header">
+                    <span>设备</span>
+                    <span>同步进度</span>
+                    <span>最近通信</span>
+                    <span>状态</span>
+                    <span className="bridge-col-right">操作</span>
+                  </div>
+                  {devices.map((d) => {
+                    const prog = progressSummary(d)
+                    const rowBusy = deviceBusy === d.id
+                    return (
+                      <div key={d.id} className="bridge-device-row">
+                        <div className="bridge-device-name-cell">
+                          <ConfigIcon type="device" />
+                          <div className="bridge-device-name-copy">
+                            <span className="bridge-device-name">{d.name || '未命名设备'}</span>
+                            {d.error ? <span className="bridge-device-error" title={d.error}>{d.error}</span> : null}
+                          </div>
+                        </div>
+                        <div className="bridge-device-progress">
+                          {prog.isBaseline ? (
+                            <div className="bridge-mini-progress">
+                              <div className="bridge-mini-progress-label">
+                                <span>{prog.primary}</span>
+                                <small>{prog.detail}</small>
+                              </div>
+                              <div className="bridge-progress-track" role="progressbar" aria-valuenow={prog.pct} aria-valuemin={0} aria-valuemax={100}>
+                                <div className="bridge-progress-fill" style={{ width: `${prog.pct}%` }} />
+                              </div>
+                            </div>
+                          ) : (
+                            <span className="bridge-device-progress-text">{prog.primary}</span>
+                          )}
+                        </div>
+                        <span className="bridge-device-time">{formatBridgeTime(d.lastOk)}</span>
+                        <span>
+                          <span className={bridgeStateClass(d)}>{d.phase || (d.enabled ? '等待连接' : '已暂停')}</span>
+                        </span>
+                        <span className="bridge-device-actions">
+                          <GlassButton
+                            type="button"
+                            className="mock-action-btn mock-action-btn--sm"
+                            disabled={Boolean(deviceBusy) || busy}
+                            onClick={() => mutateBridgeDevice(d, d.enabled ? 'pause' : 'resume')}
+                          >
+                            {rowBusy ? '处理中…' : (d.enabled ? '暂停' : '恢复')}
+                          </GlassButton>
+                          <GlassButton
+                            type="button"
+                            className="mock-action-btn mock-action-btn--sm mock-action-btn--danger"
+                            disabled={Boolean(deviceBusy) || busy}
+                            onClick={() => { removeDeviceError.value = ''; removeDeviceTarget.value = d }}
+                          >
+                            移除
+                          </GlassButton>
+                        </span>
+                      </div>
+                    )
+                  })}
+                </>
+              ) : (
+                <div className="empty-state">暂无已配对设备</div>
+              )}
+            </div>
+          </>
+        ) : null}
+        {peer || (replica && !paired) ? (
+          <form className="bridge-hero-card" onSubmit={submitJoinCode}>
+            <div className="cursor-config-main">
+              <ConfigIcon type="sync" />
+              <div>
+                <div className="cursor-config-title">已有配对码</div>
+                <div className="cursor-config-sub">粘贴另一台设备生成的配对码，只与可信设备配对。</div>
+              </div>
+            </div>
+            <div className="bridge-join-row">
+              <div className="mock-field bridge-join-field">
+                <Label htmlFor="bridge-join-code">配对码</Label>
+                <Input
+                  id="bridge-join-code"
+                  value={joinCode.value}
+                  placeholder="粘贴一次性配对码"
+                  autoComplete="off"
+                  spellCheck={false}
+                  onInput={(e) => { joinCode.value = e.target.value }}
+                />
+              </div>
+              <GlassButton
+                type="submit"
+                className="mock-action-btn mock-action-btn--primary bridge-join-submit"
+                disabled={busy || !joinCode.value.trim()}
+              >
+                {action === 'join' ? '配对中…' : '立即配对'}
+              </GlassButton>
+            </div>
+          </form>
+        ) : replica ? (
+          <div className="bridge-hero-card">
+            <div className="bridge-hero-top">
+              <div className="cursor-config-main">
+                <ConfigIcon type="sync" />
+                <div>
+                  <div className="cursor-config-title">
+                    {!info.enabled ? '主站同步已暂停' : info.error ? '主站连接异常' : '已连接到主站'}
+                  </div>
+                  <div className="cursor-config-sub">
+                    {!info.enabled
+                      ? '恢复后从上次位置继续。'
+                      : '本机可离线写入，重连后自动合并两边的变更。'}
+                  </div>
+                </div>
+              </div>
+              <div className="bridge-hero-actions">
+                <GlassButton
+                  type="button"
+                  className="mock-action-btn"
+                  disabled={busy}
+                  onClick={() => toggleBridgeEnabled()}
+                >
+                  {action === 'toggle' ? '处理中…' : (info.enabled ? '暂停同步' : '恢复同步')}
+                </GlassButton>
+                <GlassButton
+                  type="button"
+                  className="mock-action-btn mock-action-btn--primary"
+                  disabled={busy || !info.enabled}
+                  title={!info.enabled ? '同步已暂停，请先恢复同步' : undefined}
+                  onClick={() => triggerBridgeSync()}
+                >
+                  {action === 'sync' ? '同步中…' : '立即同步'}
+                </GlassButton>
+              </div>
+            </div>
+
+            {replicaProg.isBaseline ? (
+              <div className="bridge-progress-block">
+                <div className="bridge-progress-head">
+                  <span>首次同步</span>
+                  <span>{replicaProg.detail} · {replicaProg.pct}%</span>
+                </div>
+                <div className="bridge-progress-track" role="progressbar" aria-valuenow={replicaProg.pct} aria-valuemin={0} aria-valuemax={100}>
+                  <div className="bridge-progress-fill" style={{ width: `${replicaProg.pct}%` }} />
+                </div>
+              </div>
+            ) : null}
+
+            <div className={'cursor-status-grid bridge-status-grid' + (replicaProg.isBaseline ? ' bridge-status-grid--initial' : '')}>
+              {!replicaProg.isBaseline ? <span>
+                <b>{replicaProg.primary}</b>
+                <small>{replicaProg.detail}</small>
+              </span> : null}
+              <span>
+                <b>{formatBridgeTime(info.lastOk)}</b>
+                <small>最近成功通信</small>
+              </span>
+              <span>
+                <b>{limitEffective} KiB/s</b>
+                <small>{info.enabled ? `每 ${secondsEffective} 秒自动检查` : `已暂停 · 间隔 ${secondsEffective} 秒`}</small>
+              </span>
+            </div>
+
+            <div className="bridge-footnote">如需解除当前设备配对，请在主站的已配对设备列表中移除。</div>
+          </div>
+        ) : null}
+
+        {info.conflicts > 0 ? <div className="bridge-hero-card">
+          <div className="bridge-hero-top">
+            <div><b>已保留 {info.conflicts} 个并发版本</b><div className="cursor-config-sub">同一字段有不同修改，当前值保留，其他版本可查看。</div></div>
+            <GlassButton className="mock-action-btn" onClick={async () => {
+              if (mergeRecords.value) { mergeRecords.value = null; return }
+              const res = await apiFetch('/v1/bridge/conflicts')
+              if (res.ok) mergeRecords.value = await res.json()
+            }}>{mergeRecords.value ? '收起' : '查看最近版本'}</GlassButton>
+          </div>
+          {mergeRecords.value?.map(row => <details key={row.id}><summary>{formatBridgeTime(row.created_at)} · {({memory:'记忆',matter:'事项',ingest:'对话'})[row.entity]} · {row.record_id}</summary><pre style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{JSON.stringify(JSON.parse(row.alternative),null,2)}</pre></details>)}
+        </div> : null}
+        {info.error ? (
+          <div className="bridge-feedback bridge-feedback--error" role="alert">
+            <span>{info.error}</span>
+          </div>
+        ) : null}
+
+        {bridgeNotice.value && bridgeNotice.value !== info.error ? (
+          <div className={'bridge-feedback bridge-feedback--' + bridgeNoticeTone.value} role="status">
+            <span>{bridgeNotice.value}</span>
+          </div>
+        ) : null}
+
+        <div className="model-list-panel bridge-advanced-panel">
+          <button
+            type="button"
+            className="bridge-advanced-toggle"
+            aria-expanded={advancedOpen.value}
+            onClick={() => { advancedOpen.value = !advancedOpen.value }}
+          >
+            <div className="bridge-advanced-heading">
+              <span className="bridge-advanced-title">高级设置</span>
+              <span className="bridge-advanced-summary">{advancedSummary}</span>
+            </div>
+            <span className={'bridge-advanced-chevron' + (advancedOpen.value ? ' bridge-advanced-chevron--open' : '')}>
+              <span>{advancedOpen.value ? '收起' : '展开'}</span>
+              <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="m6 9 6 6 6-6" />
+              </svg>
+            </span>
+          </button>
+
+          {advancedOpen.value ? (
+            <form className="bridge-advanced-body" onSubmit={saveBridgeSettings}>
+              <div className="system-form-grid bridge-advanced-grid">
+                <div className={'mock-field' + (!replica && !peer ? ' system-form-wide' : '')}>
+                  <Label htmlFor="bridge-limit-kib">传输上限（KiB/s）</Label>
+                  <Input
+                    id="bridge-limit-kib"
+                    type="number"
+                    min="64"
+                    max="16384"
+                    step="1"
+                    value={limitDraft.value}
+                    placeholder="512"
+                    onInput={(e) => {
+                      limitDraft.value = e.target.value
+                      settingsDirty.value = true
+                    }}
+                  />
+                  <span className="bridge-field-hint">
+                    范围 64–16384 KiB/s，本机发送上限由所有连接共享。
+                  </span>
+                </div>
+
+                {replica || peer ? (
+                  <div className="mock-field">
+                    <Label htmlFor="bridge-seconds">同步间隔（秒）</Label>
+                    <Input
+                      id="bridge-seconds"
+                      type="number"
+                      min="1"
+                      max="3600"
+                      step="1"
+                      value={secondsDraft.value}
+                      placeholder="5"
+                      onInput={(e) => {
+                        secondsDraft.value = e.target.value
+                        settingsDirty.value = true
+                      }}
+                    />
+                    <span className="bridge-field-hint">范围 1–3600 秒，本机按此周期发起同步。</span>
+                  </div>
+                ) : null}
+              </div>
+
+              <div className="system-action-row bridge-advanced-actions">
+                <span className={!settingsValidation.valid ? 'bridge-validation-err' : undefined}>
+                  {!settingsValidation.valid
+                    ? settingsValidation.message
+                    : settingsDirty.value
+                      ? '有未保存的修改（后台刷新不会覆盖当前输入）'
+                      : '参数实时生效于后续同步传输'}
+                </span>
+                <div className="mock-head-actions">
+                  <GlassButton
+                    type="button"
+                    className="mock-action-btn"
+                    disabled={busy || !settingsDirty.value}
+                    onClick={() => syncSettingsDraftFromStatus(info, true)}
+                  >
+                    重置
+                  </GlassButton>
+                  <GlassButton
+                    type="submit"
+                    className="mock-action-btn mock-action-btn--primary"
+                    disabled={busy || !settingsValidation.valid}
+                  >
+                    {action === 'settings' ? '保存中…' : '保存设置'}
+                  </GlassButton>
+                </div>
+              </div>
+            </form>
+          ) : null}
+        </div>
+      </section>
+    )
+  })
   const providerDraft = signal({
     name: 'DeepSeek',
     type: 'openai',
@@ -75,7 +884,7 @@ export function createSystemConfigPage(ctx) {
       providerId: m.provider_id,
       enabled: !!m.enabled,
     }))
-    if (!providers.value.find((p) => p.id === selectedProviderId.value) && providers.value[0]) {
+    if (![BRIDGE_ID, CURSOR_CONFIG_ID].includes(selectedProviderId.value) && !providers.value.find((p) => p.id === selectedProviderId.value) && providers.value[0]) {
       selectedProviderId.value = providers.value[0].id
     }
     syncProviderEditDraft()
@@ -290,7 +1099,7 @@ export function createSystemConfigPage(ctx) {
   })
 
   const selectedConfigKind = computed(() => {
-    return selectedProviderId.value === CURSOR_CONFIG_ID ? 'cursor' : 'provider'
+    return bridgeSelected.value ? 'bridge' : selectedProviderId.value === CURSOR_CONFIG_ID ? 'cursor' : 'provider'
   })
 
   const ConfigIcon = component(({ type }) => (
@@ -308,6 +1117,18 @@ export function createSystemConfigPage(ctx) {
             <circle cx="7.5" cy="15.5" r="5.5" />
             <path d="M21 2l-9.6 9.6" />
             <path d="M15.5 7.5l3 3L22 7" />
+          </>
+        ) : type === 'sync' ? (
+          <>
+            <path d="M3 12a9 9 0 0 1 15-6.7L21 8" />
+            <path d="M21 3v5h-5" />
+            <path d="M21 12a9 9 0 0 1-15 6.7L3 16" />
+            <path d="M8 16H3v5" />
+          </>
+        ) : type === 'device' ? (
+          <>
+            <rect width="18" height="12" x="3" y="4" rx="2" />
+            <path d="M2 20h20" />
           </>
         ) : (
           <>
@@ -534,7 +1355,7 @@ export function createSystemConfigPage(ctx) {
             >
               新增 Provider
             </GlassButton>
-            <GlassButton className="mock-action-btn" onClick={() => loadSystemConfig()}>刷新</GlassButton>
+            <GlassButton className="mock-action-btn" onClick={() => { loadSystemConfig(); loadBridge() }}>刷新</GlassButton>
           </div>
         </div>
 
@@ -543,15 +1364,37 @@ export function createSystemConfigPage(ctx) {
             <PanelGlass />
             <div className="compact-list-head">
               <span>系统配置</span>
-              <small>{providers.value.length + 1}</small>
+              <small>{providers.value.length + (bridge.value ? 2 : 1)}</small>
             </div>
             <div className="system-config-group-label">Providers</div>
             {providers.value.map((p) => <ProviderRow key={p.id} provider={p} />)}
             <div className="system-config-group-label">Integrations</div>
             <CursorConfigRow />
+            {bridge.value ? (() => {
+              const b = bridge.value
+              const isPrimary = b.role !== 'replica'
+              const count = Array.isArray(b.devices) ? b.devices.length : 0
+              const sub = count ? `已配对 ${count} 台设备` : '设备配对与同步'
+              return (
+                <button
+                  type="button"
+                  className={'provider-config-row' + (bridgeSelected.value ? ' provider-config-row--active' : '')}
+                  onClick={() => { selectedProviderId.value = BRIDGE_ID; loadBridge(true) }}
+                >
+                  <div className="provider-config-main">
+                    <ConfigIcon type="sync" />
+                    <div className="provider-config-copy">
+                      <div className="provider-config-name">跨机同步</div>
+                      <div className="provider-config-url">{sub}</div>
+                    </div>
+                  </div>
+                  <span className={bridgeStateClass(b, isPrimary)}>{b.phase || (b.enabled ? '已启用' : '已暂停')}</span>
+                </button>
+              )
+            })() : null}
           </aside>
 
-          {selectedConfigKind.value === 'cursor' ? <CursorConfigPanel /> : (
+          {bridgeSelected.value ? <BridgePanel /> : selectedConfigKind.value === 'cursor' ? <CursorConfigPanel /> : (
           <section className="provider-editor panel-card">
             <PanelGlass />
             <div className="provider-editor-head">
@@ -642,6 +1485,23 @@ export function createSystemConfigPage(ctx) {
             <DialogFooter>
               <GlassButton as={Button} variant="ghost" disabled={!!modelDeletingId.value} onClick={() => { deleteTarget.value = null }}>取消</GlassButton>
               <GlassButton as={Button} data-danger="" disabled={!!modelDeletingId.value} onClick={() => deleteModel(deleteTarget.value)}>{modelDeletingId.value ? '删除中…' : '确认删除'}</GlassButton>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+        <Dialog open={!!removeDeviceTarget.value} onOpenChange={open => { if (!open && !bridgeDeviceBusyId.value) { removeDeviceTarget.value = null; removeDeviceError.value = '' } }}>
+          <DialogContent style={{ maxWidth: '420px' }}>
+            <DialogHeader>
+              <DialogTitle>移除同步设备</DialogTitle>
+              <DialogDescription>
+                确定移除「{removeDeviceTarget.value?.name || '未命名设备'}」吗？该设备将停止同步，已保存的数据仍会保留。
+              </DialogDescription>
+            </DialogHeader>
+            {removeDeviceError.value ? <p className="bridge-dialog-error" role="alert">{removeDeviceError.value}</p> : null}
+            <DialogFooter>
+              <GlassButton as={Button} variant="ghost" disabled={!!bridgeDeviceBusyId.value} onClick={() => { removeDeviceTarget.value = null; removeDeviceError.value = '' }}>取消</GlassButton>
+              <GlassButton as={Button} data-danger="" disabled={!!bridgeDeviceBusyId.value} onClick={() => mutateBridgeDevice(removeDeviceTarget.value, 'remove')}>
+                {bridgeDeviceBusyId.value ? '移除中…' : '确认移除'}
+              </GlassButton>
             </DialogFooter>
           </DialogContent>
         </Dialog>

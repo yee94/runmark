@@ -66,7 +66,7 @@ git push origin "server-v${VERSION}"
 
 3. 流水线会：
    - 打包 `dist/agent-tracker-server-vX.Y.Z.tar.gz` + `.sha256`
-   - 生成 `dist/server-manifest.json`（自动更新器用）
+   - 生成 `dist/server-manifest.json`（版本通知用）
    - 构建并推送 Docker 镜像到 **GHCR**：
      - `ghcr.io/yee94/runmark/runmark-server:X.Y.Z`
      - `ghcr.io/yee94/runmark/runmark-server:latest`（仅正式 semver，不含 pre-release）
@@ -84,7 +84,7 @@ docker pull ghcr.io/yee94/runmark/runmark-server:latest
 
 若仓库改为 public，且 GHCR 包可见性设为 public，则可免登录拉取。
 
-### 自动更新默认地址
+### 版本检查与手动升级
 
 Server 默认：
 
@@ -92,7 +92,7 @@ Server 默认：
 AGENT_TRACKER_UPDATE_MANIFEST_URL=https://github.com/yee94/runmark/releases/latest/download/server-manifest.json
 ```
 
-对应 `server-v*` Release 里上传的 `server-manifest.json`。Docker 部署默认关闭文件式更新（`AGENT_TRACKER_UPDATE_ENABLED=false`），改拉新镜像升级。
+对应 `server-v*` Release 里的 `server-manifest.json`。从 1.0.0 起，清单用于版本通知，部署按[手动升级说明](docs/deployment.md)操作。Docker 默认关闭版本检查。
 
 **私有仓库注意：** GitHub 私有 Release 资产需要鉴权才能下载。当前更新器按公开 URL 拉取，因此：
 

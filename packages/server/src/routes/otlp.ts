@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import type { Database } from "bun:sqlite";
 import { ingestService } from "../services/ingest";
+import { localWrite } from '../db/bridge-outbox';
 import { spansToIngestEvents } from "../services/otlp";
 import type { FileLogger, IngestEvent } from "@agent-tracker/shared";
 
@@ -24,7 +25,10 @@ export function createOtlpRoute(
     }
 
     const events = spansToIngestEvents(body);
-    const result = ingestService.ingestBatch(db, events, "otlp");
+    const result = localWrite(db, () => ingestService.ingestBatch(db, events, 'otlp'), result => {
+      const failed = new Set(result.errors.map(e => e.index));
+      return result.ingested ? { kind: 'ingest', source: 'otlp', events: events.filter((_,i) => !failed.has(i)) } : null;
+    });
     if (result.appliedEvents.length > 0) {
       try {
         onIngested?.(result.appliedEvents);

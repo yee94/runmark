@@ -96,8 +96,8 @@ describe("model statistics grouping", () => {
     for (const model of [
       "deepseek-v4.1-flash", "deepseek-ai/DeepSeek-V4.1-Flash", "deepseek_v4_1_flash",
       "accounts/fireworks/models/deepseek-v4p1-flash", "deepseek-v4-1-flash-260910",
-    ]) seed(model, "relay");
-    seed("Claude Opus 5.5", "relay");
+    ]) seed(model, "gateway");
+    seed("Claude Opus 5.5", "gateway");
     seed("claude-opus-5-5@20260801", "vertex");
     seed("anthropic/claude-opus-5.5-20260801", "openrouter");
     seed("claude-opus-5.5[1m]", "claude");
@@ -128,18 +128,18 @@ describe("model statistics grouping", () => {
       "qwen3-235b-a22b", "qwen3-235b-a22b-2507", "kimi-k2", "kimi-k2-0905",
       "claude-opus-5.5", "claude-opus-5.5:batch", "gpt-4o", "gpt-4o-2024-08-06",
     ];
-    for (const model of models) seed(model, "relay");
+    for (const model of models) seed(model, "gateway");
     expect((await rows()).map((row) => row.model).sort()).toEqual(models.sort());
   });
 
   it("keeps the display name stable when sorting changes the order of source rows", async () => {
-    seed("GPT_6_1_SOL", "relay", 10000, 1);
+    seed("GPT_6_1_SOL", "gateway", 10000, 1);
     seed("gpt-6.1-sol", "openai", 100, 10);
     const byCost = await rows("group=model&range=all&sort=cost");
     const byTokens = await rows("group=model&range=all&sort=tokens");
     expect(byCost[0].model).toBe("gpt-6.1-sol");
     expect(byTokens[0].model).toBe(byCost[0].model);
-    expect(byTokens[0].sources[0].provider).toBe("relay");
+    expect(byTokens[0].sources[0].provider).toBe("gateway");
     expect(byCost[0].sources[0].provider).toBe("openai");
   });
 

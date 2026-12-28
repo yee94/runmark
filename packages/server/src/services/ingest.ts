@@ -1,5 +1,5 @@
 import type { Database } from "bun:sqlite";
-import { externalizePayloads, hasPayloadCatalog } from "../db/payloads";
+import { externalizePayloads, hasPayloadCatalog, payloadBatch } from "../db/payloads";
 import type {
   IngestEvent,
   IngestBatchResponse,
@@ -54,7 +54,12 @@ export function mergeSessionModels(
 
 class IngestService {
   ingestBatch(db: Database, events: SourcedEvent[], source: "native" | "otlp" = "native"): AppliedIngestResult {
-    return ingestWithProvenance(db, events, source, (batch) => this.applyBatch(db, batch, source));
+    const apply = (batch: SourcedEvent[]) => ingestWithProvenance(db, batch, source, rows => this.applyBatch(db, rows, source));
+    try { return payloadBatch(db, () => apply(events)); }
+    catch {
+      // 月库提交失败时，按原有逐事件路径隔离错误并返回准确的事件下标。
+      return apply(events);
+    }
   }
 
   private applyBatch(db: Database, events: IngestEvent[], source: "native" | "otlp"): IngestBatchResponse {

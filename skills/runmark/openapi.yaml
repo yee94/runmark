@@ -1387,7 +1387,7 @@ paths:
         '200': { description: 持久化更新状态 }
   /v1/system-update:
     post:
-      summary: 触发服务更新
+      summary: 兼容旧版安装请求，Server 1.0.0 仅支持手动升级
       requestBody:
         required: true
         content:
@@ -1398,7 +1398,8 @@ paths:
               properties:
                 version: { type: string, minLength: 1 }
       responses:
-        '202': { description: 更新已启动，查询 status 跟踪 }
+        '400': { description: 请求缺少有效版本号 }
+        '409': { description: 需手动升级，返回 manualOnly 和升级提示 }
   /v1/traces:
     post:
       summary: OTLP HTTP JSON traces，复用 ingest 落库

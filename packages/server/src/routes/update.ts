@@ -3,19 +3,13 @@ import type { Context } from "hono";
 import type { FileLogger } from "@agent-tracker/shared";
 import type { ServerConfig } from "../config";
 import { getServerVersion } from "../config";
-import { checkForUpdates, getUpdateStatus, triggerUpdate as defaultTriggerUpdate } from "../services/update";
-import type { TriggerUpdateParams } from "../services/update";
+import { checkForUpdates, getUpdateStatus } from "../services/update";
 
-type TriggerFn = (params: TriggerUpdateParams) => Promise<
-  | { ok: true; phase: string; version: string; message: string }
-  | { ok: false; error: string; code: number }
->;
+const manual = { manualOnly: true, message: '请先备份数据和配置，再手动升级 Runmark Server。' };
 
 export function createUpdateRoute(
   cfg: ServerConfig,
   log: FileLogger,
-  /** 依赖注入：默认使用真实 triggerUpdate */
-  triggerFn: TriggerFn = defaultTriggerUpdate as TriggerFn,
 ) {
   const app = new Hono();
 
@@ -30,7 +24,7 @@ export function createUpdateRoute(
       cfg.updateStatePath,
       log,
     );
-    return c.json(result);
+    return c.json({ ...result, ...manual });
   });
 
   // GET /v1/system-update/status — 只读本地持久状态
@@ -40,10 +34,10 @@ export function createUpdateRoute(
       currentVersion,
       cfg.updateStatePath,
     );
-    return c.json(result);
+    return c.json({ ...result, ...manual });
   });
 
-  // POST /v1/system-update — 触发自动更新
+  // 旧版页面仍可能提交安装请求。保留接口并明确返回升级方式。
   app.post("/v1/system-update", async (c: Context) => {
     let body: { version?: string };
     try {
@@ -56,21 +50,7 @@ export function createUpdateRoute(
       return c.json({ error: "Request body must include field 'version' as a non-empty string" }, 400);
     }
 
-    const result = await triggerFn({
-      targetVersion: body.version.trim(),
-      enabled: cfg.updateEnabled,
-      currentVersion,
-      manifestUrl: cfg.updateManifestUrl,
-      updateScript: cfg.updateScript,
-      statePath: cfg.updateStatePath,
-      log,
-    });
-
-    if (!result.ok) {
-      return c.json({ error: result.error }, result.code as any);
-    }
-
-    return c.json(result, 202);
+    return c.json({ ...manual, error: manual.message }, 409);
   });
 
   return app;

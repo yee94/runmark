@@ -1,11 +1,33 @@
 import { createApp } from "./app";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import { resetDatabase } from "./db";
 import { loadConfig } from "./config";
 import { getLogger } from "./logger";
 import { fxCachePathForDb, startFxRefresh } from "./services/fx";
 import { warmUsageCache } from "./services/usage-cache";
 
 const config = loadConfig();
-const { app, db, resumeMatterWorkflow } = createApp(config);
+const replicaPath = config.bridge?.role === "replica" ? join(config.bridge.directory, "replica", "main.db") : undefined;
+if (replicaPath && config.bridge) {
+  config.bridge.startup = !existsSync(replicaPath);
+  config.dbPath = config.bridge.startup ? ":memory:" : replicaPath;
+  config.agentAutoRunEnabled = false;
+  config.cursorSyncEnabled = false;
+  config.updateEnabled = false;
+  config.publicDashboard = false;
+  config.payloadSharding = undefined;
+  config.publicStats = undefined;
+}
+let current = createApp(config, () => {
+  const next = { ...config, dbPath: replicaPath!, bridge: { ...config.bridge!, startup: false } };
+  resetDatabase(next.dbPath);
+  current = createApp(next);
+  current.bridge?.start();
+  void warmUsageCache(current.db).catch((err) => getLogger().error("同步副本预热失败", { error: String(err) }));
+});
+const { db, resumeMatterWorkflow } = current;
+current.bridge?.start();
 startFxRefresh(fxCachePathForDb(config.dbPath));
 if (config.agentAutoRunEnabled) {
   resumeMatterWorkflow();
@@ -23,7 +45,8 @@ logger.info("server starting", {
 });
 
 const server = Bun.serve({
-  fetch: app.fetch,
+  fetch: (request) => current.app.fetch(request),
+  idleTimeout: 255,
   port: config.port,
 });
 server.ref();

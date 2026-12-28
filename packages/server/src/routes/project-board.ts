@@ -1,6 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { Hono, type Context } from "hono";
+import { localWrite } from '../db/bridge-outbox';
 import { getCookie } from "hono/cookie";
 import { createSessionToken, extractApiKey, SESSION_COOKIE } from "../auth";
 import { isWorkflowStage, ProjectBoard, UNASSIGNED_PROJECT } from "../services/project-board";
@@ -124,7 +125,7 @@ export function createProjectBoardRoute(db: Database, apiKey: string, publicatio
     if (!board.generatedBoard(project)) return c.json({ error: "该项目尚未生成实况看板" }, 404);
     if (!title || title.length > 160) return c.json({ error: "事项标题须为 1–160 个字符" }, 400);
     board.syncLegacyMatters();
-    const result = board.create(project, title, actor(c), "新建事项");
+    const result = localWrite(db, () => board.create(project, title, actor(c), "新建事项"), row => row.created ? {kind:'matter',action:'create',id:row.id,project,title} : null);
     return c.json(result, result.created ? 201 : 200);
   });
 
@@ -151,13 +152,14 @@ export function createProjectBoardRoute(db: Database, apiKey: string, publicatio
         (target !== undefined && !board.projects().some(({ id }) => id === target))) {
       return c.json({ error: "请提供有效的状态、版本和变更原因" }, 400);
     }
-    const result = board.change(matter, revision, {
+    const patch = {
       ...(isWorkflowStage(stage) ? { stage } : {}),
       ...(typeof locked === "boolean" ? { locked: Number(locked) } : {}),
       ...(typeof target === "string" ? { project_id: target } : {}),
       ...(target !== undefined && target !== project ? { public_title: null } :
         publicTitle === null || typeof publicTitle === "string" ? { public_title: publicTitle?.trim() || null } : {}),
-    }, actor(c), reason);
+    };
+    const result = localWrite(db, () => board.change(matter, revision, patch, actor(c), reason), row => row?.changed ? {kind:'matter',action:'change',id:matter,base:state,patch,reason} : null);
     if (!result) return c.json({ error: "事项已变更，请刷新后重试" }, 409);
     return c.json(result);
   });

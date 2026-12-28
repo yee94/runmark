@@ -1,4 +1,5 @@
 import { Hono } from "hono";
+import { Bridge } from './services/bridge';
 import { initializePayloadStorage } from "./db/payloads";
 import type { Context, Next } from "hono";
 import { cors } from "hono/cors";
@@ -45,7 +46,7 @@ function otlpAuth(validKeys: Set<string>) {
   };
 }
 
-export function createApp(config?: ServerConfig) {
+export function createApp(config?: ServerConfig, onReplicaReady?:()=>void) {
   const cfg = config ?? loadConfig();
   initLogger(cfg);
   const db = getDatabase(cfg.dbPath);
@@ -57,6 +58,9 @@ export function createApp(config?: ServerConfig) {
   app.use("*", cors({ origin: "*", credentials: true }));
 
   const validKeys = new Set([cfg.apiKey, ...cfg.extraApiKeys]);
+  const bridge = cfg.bridge ? new Bridge(db, cfg.bridge, onReplicaReady) : undefined;
+  bridge?.mount(app, cfg.apiKey, validKeys);
+  if (bridge) app.use('/v1/help/context', requireAuth(cfg, new Set([cfg.apiKey]), false));
   const authGuard = requireAuth(cfg, validKeys);
   app.use("/v1/memories", authGuard);
   app.use("/v1/memories/*", authGuard);
@@ -150,6 +154,7 @@ export function createApp(config?: ServerConfig) {
   };
 
   const onIngested = (events: IngestEvent[]) => {
+    if (cfg.bridge?.role === 'replica') return;
     const sessionIds = [...new Set(
       events
         .filter((e) => {
@@ -168,6 +173,7 @@ export function createApp(config?: ServerConfig) {
     agentScheduler.scheduleAfterIngest(events);
   };
 
+  if (bridge) bridge.onIngested = onIngested;
   const ingestRoute = createIngestRoute(db, getLogger(), onIngested);
   const otlpRoute = createOtlpRoute(db, getLogger(), onIngested);
   const authRoute = createAuthRoute(cfg, validKeys);
@@ -201,7 +207,7 @@ export function createApp(config?: ServerConfig) {
   app.route("/", helpRoute);
   app.route("/", updateRoute);
   app.route("/", createPublicStatsRoute(publications));
-  publications.schedule();
+  if(cfg.bridge?.role!=='replica') publications.schedule();
 
   if (cfg.cursorSyncEnabled && cfg.cursorCryptoKey) {
     startCursorScheduler(cursorService, getLogger());
@@ -254,5 +260,5 @@ export function createApp(config?: ServerConfig) {
     return c.json({ message: "Runmark API running. Dashboard not found at /public/index.html" });
   });
 
-  return { app, db, config: cfg, resumeMatterWorkflow };
+  return { app, db, config: cfg, resumeMatterWorkflow, bridge };
 }

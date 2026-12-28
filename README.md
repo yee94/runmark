@@ -76,6 +76,8 @@ Deploy the server first, then install the client plugins on your development mac
 
 ### 1. Deploy the server
 
+**Upgrading to 1.0.0?** Stop writes and back up your database, monthly files, and configuration first. Follow the [manual upgrade guide](docs/deployment.md). Packed storage is optional. Use `unpack` before giving a converted database to a 0.x server. [Storage guide](docs/packed-storage.md)
+
 #### Option A: Deploy via an AI Agent (Recommended)
 
 Paste this prompt into your agent (Cursor, OpenCode, Codex, etc.), with your target environment details:
@@ -135,7 +137,7 @@ Dashboard runs at `http://localhost:3456/`. Rerunning `./setup.sh` will not over
 
 Restart the service after pulling new code or updating the package. On startup, missing columns and indexes are created automatically with `CREATE INDEX IF NOT EXISTS`, including composite indexes for session lists and traces. Existing historical records, tokens, and costs remain untouched. On larger databases, initial index creation may take a moment before `/health` responds.
 
-Monthly payload offloading relies on the updated external updater script to migrate automatically. Backups must include both the main database and monthly files. Inline all payloads back into the main database before downgrading to an older server version. See the [monthly storage and rollback guide](docs/monthly-sqlite-storage.md).
+Backups must include both the main database and monthly files. For optional storage conversion and rollback, see the [packed storage guide](docs/packed-storage.md).
 
 ### 2. Install clients
 
@@ -257,6 +259,10 @@ A live board publishes exact token totals, estimated costs, model names, hourly 
 ## Reconciliation and history backfill
 
 Open **对账中心** (Reconciliation) in the Dashboard to find sessions missing summaries or matter archives, inspect pricing gaps, and run backfill jobs in batches. To compare session history still stored on a client machine and re-ingest missing records, use the [runmark-backfill Skill](skills/runmark-backfill/SKILL.md). Start with its report and dry run.
+
+## Sync between devices
+
+Runmark servers can pair and exchange session history, memories, matters, and project board definitions. Set a private `RUNMARK_BRIDGE_DIR` on each server, then open **系统配置 → 跨机同步** (System configuration → Device sync). Pair only within the same trust group. Data can be forwarded through other paired devices. [Device sync guide](docs/bridge.md)
 
 ## Development
 

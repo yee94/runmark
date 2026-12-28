@@ -1,5 +1,7 @@
 # 月度 SQLite 大字段存储
 
+已有月库可选用[分块压缩和增量备份](packed-storage.md)。下文的 4096 字节阈值、Deflate 和完整 JSON 唯一索引描述的是默认格式。普通升级保持原格式，`pack` 显式生成独立的新库。
+
 本阶段是**大字段按月外置**，不是会话整表分片。通过新版 updater 升级时会自动开启并迁移历史数据；现有 HTTP 接口、统计 SQL、Token/费用口径、外键和消息全文搜索不变。
 
 ## 数据布局
@@ -93,7 +95,9 @@ bun scripts/sqlite-storage.ts verify --db /data/runmark-restored/main.db
 
 异机备份必须包含清单和其所有对象，不能只拷贝清单，也不要只复制主库。对象可能被多个清单共享，**不得按月份或 mtime 单独清理对象**；本阶段不提供自动 GC/保留策略，备份根目录需独立监控容量。
 
-## 自动更新与空间回收
+## 旧版更新器与空间回收
+
+以下更新器流程仅适用于 0.x。Server 1.0.0 需[手动升级](deployment.md)。
 
 Server 发布包包含 `scripts/sqlite-storage.ts`。更新后的 `deploy/runmark-update.sh` 检测外置存储后，使用备份目录下共享的 `storage/` 对象库保存月库，避免每次发布重新复制所有历史月份；不支持月库的目标版本会被拦截，需先 inline 再降级。失败回滚会还原快照中的月库。**必须一并更新外部 updater 脚本**，仅换 server 包不会更新已经安装的旧 updater。
 

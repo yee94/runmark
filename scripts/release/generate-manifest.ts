@@ -74,10 +74,11 @@ const manifest = {
   version,
   publishedAt: new Date().toISOString(),
   notes,
+  manualOnly: true,
+  downloadBytes: size,
   artifact: {
     url: `${artifactBase}/${archiveName}`,
     sha256,
-    size,
   },
 };
 

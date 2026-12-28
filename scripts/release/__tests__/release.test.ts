@@ -81,7 +81,10 @@ describe("generate-manifest.ts (schemaVersion 1)", () => {
     const m = JSON.parse(readFileSync(join(DIST_DIR,"server-manifest.json"),"utf-8"));
     expect(m.schemaVersion).toBe(1); expect(m.version).toBe(TEST_VERSION);
     expect(m.artifact.url).toMatch(/^https:\/\/.+\/releases\/.+\/agent-tracker-server-v.+\.tar\.gz$/);
-    expect(m.artifact.sha256).toMatch(/^[a-f0-9]{64}$/); expect(m.artifact.size).toBeGreaterThan(1000);
+    expect(m.artifact.sha256).toMatch(/^[a-f0-9]{64}$/);
+    expect(m.manualOnly).toBe(true);
+    expect(m.downloadBytes).toBe(statSync(join(DIST_DIR, SERVER_ARCHIVE)).size);
+    expect(m.artifact.size).toBeUndefined();
     expect(m.notes.length).toBeGreaterThan(10);
     expect(new TextEncoder().encode(m.notes).byteLength).toBeLessThanOrEqual(65536);
     expect(m.archive).toBeUndefined();

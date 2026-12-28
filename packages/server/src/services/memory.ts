@@ -1,5 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { hydratePayloads } from "../db/payloads";
+import { hydrateMessageTools } from "../db/message-tools";
 import { createHash, randomUUID } from "node:crypto";
 import { normalizeRepositoryRemote } from "./repository";
 
@@ -524,11 +525,11 @@ export class MemoryService {
     })();
   }
 
-  create(context: MemoryContext, input: MemoryWrite) { return this.write(context, "create", undefined, input); }
+  create(context: MemoryContext, input: MemoryWrite, creationId?: string) { return this.write(context, "create", undefined, input, creationId); }
   update(context: MemoryContext, id: string, input: MemoryWrite) { return this.write(context, "update", id, input); }
   forget(context: MemoryContext, id: string, input: MemoryWrite) { return this.write(context, "forget", id, input); }
 
-  private write(context: MemoryContext, action: MemoryChange["action"], id: string | undefined, input: MemoryWrite) {
+  private write(context: MemoryContext, action: MemoryChange["action"], id: string | undefined, input: MemoryWrite, creationId?: string) {
     return this.db.transaction(() => {
       if (context.view && context.view !== "scoped") return fail(400, "Writes require an exact scope");
       for (const key of ["scope", "agent_key"] as const) if (input?.[key] !== undefined && context[key] !== undefined && input[key] !== context[key]) return fail(400, `Conflicting ${key}`);
@@ -583,7 +584,7 @@ export class MemoryService {
       }
       const now = new Date().toISOString();
       const row: MemoryRow = {
-        id: old?.id ?? randomUUID(), project_id: project.id, scope: project.scope, agent_key: project.agent_key, context_json: JSON.stringify(project.context),
+        id: old?.id ?? creationId ?? randomUUID(), project_id: project.id, scope: project.scope, agent_key: project.agent_key, context_json: JSON.stringify(project.context),
         name: input.name ?? old?.name ?? "", description: input.description ?? old?.description ?? "",
         type: input.type ?? old?.type ?? "", body: input.body ?? old?.body ?? "",
         origin_session_id: old?.origin_session_id ?? source.session_id, revision: (old?.revision ?? 0) + 1,
@@ -629,9 +630,10 @@ export class MemoryService {
   }
 
   getExtractionMessages(sessionId: string, afterCursor: number) {
-    return this.db.query(`SELECT a.sequence AS cursor, m.* FROM messages m
+    const rows = this.db.query(`SELECT a.sequence AS cursor, m.* FROM messages m
       JOIN memory_message_arrivals a ON a.message_id=m.id AND a.session_id=m.session_id
-      WHERE m.session_id = ? AND a.sequence > ? ORDER BY a.sequence`).all(sessionId, afterCursor) as Array<{ cursor: number; id: string; session_id: string; role: string; content: string | null; created_at: string }>;
+      WHERE m.session_id = ? AND a.sequence > ? ORDER BY a.sequence`).all(sessionId, afterCursor) as Array<{ cursor: number; id: string; session_id: string; role: string; content: string | null; created_at: string; tool_calls: string | null }>;
+    return hydrateMessageTools(this.db, rows);
   }
 
   foregroundSources(sessionId: string) {

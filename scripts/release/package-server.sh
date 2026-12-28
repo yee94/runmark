@@ -22,6 +22,10 @@ cp "$ROOT_DIR/bun.lock" "$STAGING/"
 cp "$ROOT_DIR/tsconfig.json" "$STAGING/"
 mkdir -p "$STAGING/scripts"
 cp "$ROOT_DIR/scripts/sqlite-storage.ts" "$STAGING/scripts/"
+cp "$ROOT_DIR/scripts/compare-storage.ts" "$STAGING/scripts/"
+cp "$ROOT_DIR/scripts/bridge-upgrade.ts" "$STAGING/scripts/"
+mkdir -p "$STAGING/docs"
+cp "$ROOT_DIR/docs/"{deployment,packed-storage,bridge,docker}.md "$STAGING/docs/"
 
 # packages/shared：递归复制（排除 tests/data/dist/node_modules）
 if [ -d "$ROOT_DIR/packages/shared" ]; then

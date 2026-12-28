@@ -49,8 +49,8 @@ const UPDATE_PHASES = {
   idle:            { label: '',                  progress: 0,   color: 'neutral' },
   checking:        { label: '检查更新…',         progress: 5,   color: 'blue'    },
   up_to_date:      { label: '已是最新',          progress: 100, color: 'green'   },
-  update_available:{ label: '有新版本',          progress: 0,   color: 'orange'  },
-  disabled:        { label: '自动更新未启用',    progress: 0,   color: 'muted'   },
+  update_available:{ label: '需手动升级',        progress: 0,   color: 'orange'  },
+  disabled:        { label: '未启用版本检查',    progress: 0,   color: 'muted'   },
   check_failed:    { label: '检查失败',          progress: 0,   color: 'red'     },
   downloading:     { label: '下载中…',           progress: 20,  color: 'blue'    },
   verifying:       { label: '校验中…',           progress: 40,  color: 'blue'    },
@@ -320,6 +320,10 @@ export function createSystemUpdateModule(ctx) {
       }
 
       // ② 拉 status，获取精确 backendPhase（优先于 check 的 currentPhase）
+      if (data.manualOnly && data.available) {
+        updatePhase.value = 'update_available'
+        return
+      }
       const statusRes = await apiFetch('/v1/system-update/status').catch(() => null)
       const status = statusRes?.ok ? await statusRes.json().catch(() => null) : null
       statusData.value = status
@@ -385,74 +389,6 @@ export function createSystemUpdateModule(ctx) {
     }
   }
 
-  // ─── 用户点击「立即更新」 ───
-  async function startUpdate() {
-    const latest = peek(latestInfo)
-    if (!latest?.version) return
-
-    batch(() => {
-      updatePhase.value = 'downloading'
-      updateError.value = ''
-      updateLog.value = []
-      lastLoggedPhase.value = null
-      targetVersion.value = latest.version
-    })
-    appendLog('开始更新到 v' + latest.version + '…')
-
-    try {
-      const res = await apiFetch('/v1/system-update', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ version: latest.version }),
-      })
-
-      if (res.status === 202) {
-        appendLog('服务端已接受更新请求，等待执行…')
-        pollUntilReady(latest.version)
-        return
-      }
-
-      // 非 202 视为启动失败，直接展示错误，不进入轮询
-      const body = await res.json().catch(() => ({}))
-      batch(() => {
-        updatePhase.value = 'failed'
-        updateError.value = body.error || body.message || '启动更新失败（HTTP ' + res.status + '）'
-      })
-      appendLog('✗ ' + (body.error || '启动失败（HTTP ' + res.status + '）'))
-    } catch {
-      // POST 网络异常：显示明确错误，做一次 status 探测
-      batch(() => {
-        updatePhase.value = 'failed'
-        updateError.value = '更新请求失败，请重新检查服务状态'
-      })
-      appendLog('✗ 更新请求失败，正在探测服务状态…')
-
-      // 做一次 status 探测：若发现 active phase 才进入轮询，避免无条件等待
-      try {
-        const statusRes = await apiFetch('/v1/system-update/status').catch(() => null)
-        const status = statusRes?.ok ? await statusRes.json().catch(() => null) : null
-        const backendPhase = status?.phase || null
-
-        if (backendPhase && BACKEND_ACTIVE_PHASES.has(backendPhase)) {
-          // 服务端已在执行更新，接管轮询
-          const frontPhase = mapBackendPhase(backendPhase)
-          batch(() => {
-            updatePhase.value = frontPhase
-            updateError.value = ''
-          })
-          appendLog('探测到服务端正在执行更新，继续监控…')
-          pollUntilReady(latest.version)
-        } else {
-          // 未发现 active phase，保持 failed 状态，不进入轮询
-          appendLog('服务状态正常，未检测到进行中的更新')
-        }
-      } catch {
-        // 探测也失败，保持 failed 状态
-        appendLog('服务状态探测失败，请手动刷新页面')
-      }
-    }
-  }
-
   // ─── 关闭 Dialog（进行中 / rolling_back 时不允许关闭） ───
   function closeDialog() {
     if (peek(isInProgress)) return
@@ -490,7 +426,7 @@ export function createSystemUpdateModule(ctx) {
       : phase === 'failed' || phase === 'rolled_back' ? ' update-sidebar-button--error'
       : phase === 'update_available' ? ' update-sidebar-button--available'
       : ''
-    const title = phase === 'update_available' ? '发现新版本 v' + (latest?.version || '')
+    const title = phase === 'update_available' ? '发现新版本 v' + (latest?.version || '') + '，请手动升级'
       : phase === 'success' ? '更新成功'
       : phase === 'failed' || phase === 'rolled_back' ? (updateError.value || info.label)
       : info.label
@@ -542,6 +478,9 @@ export function createSystemUpdateModule(ctx) {
             </DialogTitle>
           </DialogHeader>
 
+          {phase === 'update_available' ? <DialogDescription>
+            请先停止写入，备份数据库、月度分片和配置，再手动升级服务端。容器部署请切换到对应版本的镜像。
+          </DialogDescription> : null}
           {/* 版本对比行 */}
           <div className="update-version-row">
             <div className="update-version-cell">
@@ -648,9 +587,7 @@ export function createSystemUpdateModule(ctx) {
               </GlassButton>
             ) : phase === 'update_available' ? (
               <>
-                <GlassButton as={Button} onClick={() => startUpdate()}>
-                  立即更新
-                </GlassButton>
+                <a href="https://github.com/yee94/runmark/releases" target="_blank" rel="noopener noreferrer">查看发布与升级说明</a>
                 <DialogClose asChild>
                   <GlassButton as={Button} variant="ghost">稍后再说</GlassButton>
                 </DialogClose>

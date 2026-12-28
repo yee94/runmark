@@ -1,7 +1,7 @@
 import type { Database } from "bun:sqlite";
 import type { IngestEvent, IngestBatchResponse } from "@agent-tracker/shared";
 import { createHash } from "node:crypto";
-import { digest, externalizePayloads, hasPayloadCatalog } from "../db/payloads";
+import { digest, externalizePayloads } from "../db/payloads";
 
 export type SourcedEvent = IngestEvent & {
   otlp?: { traceId: string; spanId: string; nativeSession?: string; magpieOpenCode: boolean };
@@ -167,12 +167,48 @@ function reconcile(db: Database, sessionId: string, traceId?: string, initialSes
   return [...changed];
 }
 
+function hasEventHashColumn(db: Database): boolean {
+  return (db.query("PRAGMA table_info(ingest_events)").all() as Array<{ name: string }>).some(column => column.name === "event_hash");
+}
+
+function hasPayloadRefsTable(db: Database): boolean {
+  return !!db.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'payload_refs' LIMIT 1").get();
+}
+
+function findArchivedEvent(
+  db: Database, source: "native" | "otlp", eventKey: string, json: string, hash: string,
+  hasEventHash: boolean, hasPayloadRefs: boolean,
+): number | null {
+  if (!hasEventHash) {
+    const row = db.query("SELECT id FROM ingest_events WHERE source = ? AND event_key = ? AND event_json = ? LIMIT 1")
+      .get(source, eventKey, json) as { id: number } | null;
+    return row?.id ?? null;
+  }
+  const byHash = db.query("SELECT id FROM ingest_events WHERE source = ? AND event_key = ? AND event_hash = ? LIMIT 1")
+    .get(source, eventKey, hash) as { id: number } | null;
+  if (byHash) return byHash.id;
+  const legacyInline = db.query("SELECT id FROM ingest_events WHERE source = ? AND event_key = ? AND (event_hash IS NULL OR event_hash = '') AND event_json = ? LIMIT 1")
+    .get(source, eventKey, json) as { id: number } | null;
+  if (legacyInline) return legacyInline.id;
+  if (hasPayloadRefs) {
+    const legacyExternal = db.query(`SELECT e.id FROM ingest_events e
+      JOIN payload_refs r ON r.table_name = 'ingest_events' AND r.row_id = CAST(e.id AS TEXT) AND r.field = 'event_json'
+      WHERE e.source = ? AND e.event_key = ? AND (e.event_hash IS NULL OR e.event_hash = '') AND r.hash = ? LIMIT 1`)
+      .get(source, eventKey, hash) as { id: number } | null;
+    if (legacyExternal) return legacyExternal.id;
+  }
+  return null;
+}
+
 /** 来源档案与可见投影同事务提交；只有有来源凭据的 OTLP 投影可被撤下。 */
 export function ingestWithProvenance(
   db: Database, events: SourcedEvent[], source: "native" | "otlp",
   ingest: (events: IngestEvent[]) => IngestBatchResponse,
 ): AppliedIngestResult {
   const result: AppliedIngestResult = { ingested: 0, errors: [], appliedEvents: [] };
+  if (!events.length) return result;
+  const hasEventHash = hasEventHashColumn(db);
+  const hasPayloadRefs = hasPayloadRefsTable(db);
   for (const [index, event] of events.entries()) {
     try {
       const appliedEvents = db.transaction((): IngestEvent[] => {
@@ -180,19 +216,24 @@ export function ingestWithProvenance(
         const entity = identity(event);
         const origin = source === "otlp" ? event.otlp : undefined;
         const json = JSON.stringify(event);
-        const catalog = hasPayloadCatalog(db);
         const hash = digest(json);
-        const archived = db.query(`SELECT id FROM ingest_events WHERE source=? AND event_key=? AND
-          (${catalog ? "event_hash=? OR " : ""}event_json=?) LIMIT 1`).get(source, entity.key, ...(catalog ? [hash] : []), json) as { id: number } | null;
-        if (!archived) {
-          const inserted = db.query(`INSERT INTO ingest_events (source, event_key, session_id, trace_id, span_id, linked_session, event_json${catalog ? ", event_hash" : ""})
-            VALUES (?, ?, ?, ?, ?, ?, ?${catalog ? ", ?" : ""})`).run(source, entity.key, event.session_id, origin?.traceId ?? null, origin?.spanId ?? null, origin?.nativeSession ?? null, json, ...(catalog ? [hash] : []));
-          externalizePayloads(db, "ingest_events", Number(inserted.lastInsertRowid));
+        let archivedId = findArchivedEvent(db, source, entity.key, json, hash, hasEventHash, hasPayloadRefs);
+        if (archivedId === null) {
+          const inserted = db.query(`INSERT INTO ingest_events (source, event_key, session_id, trace_id, span_id, linked_session, event_json${hasEventHash ? ", event_hash" : ""})
+            VALUES (?, ?, ?, ?, ?, ?, ?${hasEventHash ? ", ?" : ""}) ON CONFLICT DO NOTHING`)
+            .run(source, entity.key, event.session_id, origin?.traceId ?? null, origin?.spanId ?? null, origin?.nativeSession ?? null, json, ...(hasEventHash ? [hash] : []));
+          if (inserted.changes > 0) {
+            archivedId = Number(inserted.lastInsertRowid);
+            externalizePayloads(db, "ingest_events", archivedId);
+          } else {
+            archivedId = findArchivedEvent(db, source, entity.key, json, hash, hasEventHash, hasPayloadRefs);
+            if (archivedId === null) throw new Error("Failed to resolve archived ingest event after conflict");
+          }
         }
         if (source === "otlp") {
           linkExactCalls(db, event.session_id, origin?.traceId);
-          const linked = db.query(`SELECT linked_session FROM ingest_events WHERE source = 'otlp' AND event_key = ? AND (${catalog ? "event_hash=? OR " : ""}event_json = ?)`)
-            .get(entity.key, ...(catalog ? [hash] : []), json) as { linked_session: string | null };
+          const linked = db.query("SELECT linked_session FROM ingest_events WHERE id = ?")
+            .get(archivedId) as { linked_session: string | null } | null;
           if (active(db, linked?.linked_session ?? undefined)) {
             return changedSessionEvents(db, reconcile(db, event.session_id, origin?.traceId));
           }
@@ -222,7 +263,7 @@ export function ingestWithProvenance(
           ...(visible ? [event] : []),
           ...changedSessionEvents(db, changed.filter(id => !visible || id !== event.session_id)),
         ];
-      })();
+      }).immediate();
       result.appliedEvents.push(...appliedEvents);
       result.ingested++;
     } catch (error) {

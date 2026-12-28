@@ -104,11 +104,11 @@ describe("project boards", () => {
     expect((await admin(api, "POST", { project_id: project })).status).toBe(201);
     const insert = server.db.query("INSERT INTO turns (id, session_id, model, provider, total_tokens, cost_usd, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)");
     for (let index = 0; index < 8; index++) {
-      insert.run(`rank-${index}`, "main", `model-${index}`, "relay", 100, 0, now);
+      insert.run(`rank-${index}`, "main", `model-${index}`, "gateway", 100, 0, now);
     }
     insert.run("codex-source", "child", "codex/gpt-6.2-sol", "codex", 70, 0.25, now);
-    insert.run("relay-source", "alias", "gpt-6-2-sol", "relay", 60, 0.5, now);
-    insert.run("other-source", "other", "gpt-6.2-sol", "relay", 400, 1, now);
+    insert.run("gateway-source", "alias", "gpt-6-2-sol", "gateway", 60, 0.5, now);
+    insert.run("other-source", "other", "gpt-6.2-sol", "gateway", 400, 1, now);
     const { models } = await (await server.app.request(`${api}/${project}?range=all`)).json();
     expect(models).toHaveLength(8);
     expect(models[0]).toMatchObject({ model: "gpt-6.2-sol", tokens: 130, usd: 0.75, turns: 2 });
