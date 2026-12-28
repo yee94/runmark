@@ -88,6 +88,34 @@ function splitHash(hash) {
   return { path, query }
 }
 
+export function parseSystemConfigHash(hash) {
+  const { path, query } = splitHash(hash)
+  const [, section, item] = path.split('/').filter(Boolean).map(decodeURIComponentSafe)
+  const params = new URLSearchParams(query)
+  const type = params.get('type') || section
+  if (type === 'bridge' || type === 'runmark-bridge') {
+    const ids = params.getAll('device')
+    if (!ids.length && item) ids.push(item)
+    return { selected: 'runmark-bridge', expanded: Object.fromEntries(ids.filter(Boolean).map(id => [id, true])), advanced: params.get('advanced') === '1' }
+  }
+  if (type === 'cursor' || type === 'cursor-billing') return { selected: 'cursor-billing', expanded: {} }
+  return { selected: params.get('provider') || params.get('id') || item || '', expanded: {} }
+}
+
+export function systemConfigHash(selected, expanded = {}, advanced = false) {
+  const params = new URLSearchParams()
+  if (selected === 'runmark-bridge') {
+    params.set('type', 'bridge')
+    for (const id of Object.keys(expanded)) if (expanded[id]) params.append('device', id)
+    if (advanced) params.set('advanced', '1')
+  } else if (selected === 'cursor-billing') params.set('type', 'cursor')
+  else {
+    params.set('type', 'provider')
+    if (selected) params.set('provider', selected)
+  }
+  return '#/system-config?' + params.toString()
+}
+
 /** 解析 sessions / share hash 上的 types / node / child */
 export function parseTraceRouteHash(hash) {
   const { path, query } = splitHash(hash)

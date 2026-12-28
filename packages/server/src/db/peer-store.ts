@@ -1,7 +1,8 @@
 import type { Database } from "bun:sqlite";
 import { keys, installConflicts, checkpoint, origin } from "./bridge-log";
-import { digest, externalizePayloads, hydratePayloads, payloadBatch } from "./payloads";
-import { hydrateMessageTools } from "./message-tools";
+import { digest, externalizePayloads, hydratePayloads, packedStorage, payloadBatch } from "./payloads";
+import { compactMessageTools, hydrateMessageTools } from "./message-tools";
+import { compactEventBodies } from "./event-blocks";
 import {
   conflictId,
   editVersion,
@@ -43,7 +44,8 @@ const logical: Record<string, string[]> = {
 const totals = ["request_count", "total_input_tokens", "total_output_tokens", "total_tokens", "total_cost_usd"];
 type Schema = { pk: string[]; columns: string[]; where: string; refs: { table: string; from: string }[] };
 type Position = { stream: string; table: number; after: number };
-export type Page = { from: Position; to: Position; head: number; entries: Entry[] };
+type Scan = { totals: number[]; done: number };
+export type Page = { from: Position; to: Position; head: number; entries: Entry[]; scan?: Scan };
 const same = (x: Position, y: Position) => x.stream === y.stream && x.table === y.table && x.after === y.after;
 const validPos = (p: Position) =>
   typeof p.stream === "string" &&
@@ -53,13 +55,27 @@ const validPos = (p: Position) =>
   Number.isSafeInteger(p.after) &&
   p.after >= 0;
 const encodeKey = (key: Value[]) => JSON.stringify(key);
+// 旧库的 TEXT PRIMARY KEY 允许多个 NULL。各副本的 rowid、列顺序可能不同。
+function legacySessionId(row: Row) {
+  const fields = Object.keys(row).filter(k => k !== "id").sort().map(k => [k, row[k]]);
+  return "legacy-null-" + digest(JSON.stringify(fields));
+}
 const rowKey = (pk: string[], r: Row) => pk.map((k) => (k === "event_hash" ? r[k] ?? r.event_json : r[k]));
 const isPayload = (t: string): t is "ingest_events" | "tool_calls" => t === "ingest_events" || t === "tool_calls";
 const phase = (p: Position, head: number) => (p.table < tables.length ? null : Math.max(0, head - p.after));
+function history(page: Page) {
+  const i = page.to.table, scan = page.scan;
+  if (i >= tables.length || !scan || !Array.isArray(scan.totals) || scan.totals.length !== tables.length ||
+      ![...scan.totals, scan.done].every(n => Number.isSafeInteger(n) && n >= 0)) return;
+  const parts = tables.map((table, index) => ({
+    table, total: scan.totals[index], done: index < i ? scan.totals[index] : index === i ? scan.done : 0,
+  }));
+  return { current: tables[i], parts, done: parts.reduce((n, p) => n + p.done, 0), total: parts.reduce((n, p) => n + p.total, 0) };
+}
 export function progress(sent: Page, received: Page) {
   const a = phase(sent.to, sent.head),
     b = phase(received.to, received.head);
-  return { scanning: a === null || b === null, remaining: (a ?? 0) + (b ?? 0) };
+  return { scanning: a === null || b === null, remaining: (a ?? 0) + (b ?? 0), sending: history(sent), receiving: history(received) };
 }
 
 // 只有旧版同一份已确认的基线，才可跳过历史扫描。两端独立校验来源和游标。
@@ -81,6 +97,7 @@ export function adoptCommonHistory(db: Database, own: string, peer: string, stre
 }
 
 export class PeerStore {
+  private scans = new Map<string, Scan & { position: Position }>();
   private readonly schema = new Map<string, Schema>();
   readonly stream: string;
   constructor(private db: Database, private node: string) {
@@ -98,9 +115,31 @@ export class PeerStore {
         CREATE TABLE IF NOT EXISTS peer_state(seq INTEGER PRIMARY KEY AUTOINCREMENT,entity TEXT,k TEXT,version TEXT NOT NULL,via TEXT,UNIQUE(entity,k));
         CREATE TABLE IF NOT EXISTS peer_progress(peer TEXT PRIMARY KEY,stream TEXT NOT NULL,part INTEGER NOT NULL,pos INTEGER NOT NULL);`);
         for (const t of tables) this.install(t);
+        this.repairSessionIds();
         return (db.query("SELECT stream FROM peer_local").get() as { stream: string }).stream;
       })
       .immediate();
+  }
+  private repairSessionIds() {
+    const rows = this.db.query<Row, []>("SELECT rowid AS _pos,* FROM sessions WHERE id IS NULL ORDER BY rowid").all();
+    const next = new Map<string, number>();
+    for (const { _pos, ...row } of rows) {
+      const base = legacySessionId(row);
+      let i = next.get(base) ?? 0;
+      let id: string;
+      do {
+        id = i ? `${base}-${i}` : base;
+        i++;
+      } while (this.db.query("SELECT 1 FROM sessions WHERE id=?").get(id));
+      next.set(base, i);
+      // 保留原行和用量，通过已有触发器向已扫过该行的设备补发新键。
+      this.db.query("UPDATE sessions SET id=? WHERE rowid=? AND id IS NULL").run(id, _pos);
+    }
+    this.db.exec(`DELETE FROM peer_dirty WHERE entity='sessions' AND k='[null]';
+      CREATE TRIGGER IF NOT EXISTS peer_sessions_require_id BEFORE INSERT ON sessions WHEN NEW.id IS NULL
+        BEGIN SELECT RAISE(ABORT,'session id required'); END;
+      CREATE TRIGGER IF NOT EXISTS peer_sessions_keep_id BEFORE UPDATE OF id ON sessions WHEN NEW.id IS NULL
+        BEGIN SELECT RAISE(ABORT,'session id required'); END;`);
   }
   private install(t: string) {
     const info = keys(this.db, t),
@@ -202,6 +241,19 @@ export class PeerStore {
   }
   page(peer: string, from: Position): Page {
     if (!validPos(from) || from.stream !== this.stream) throw Error("设备数据版本不符");
+    // 仅首次或断点改变时重新计数。按实际扫描行累加，排除引用补发和 rowid 空洞。
+    let scan: Scan | undefined;
+    if (from.table < tables.length) {
+      const cached = this.scans.get(peer);
+      if (cached && same(cached.position, from)) scan = { totals: [...cached.totals], done: cached.done };
+      else {
+        const totals = tables.map(t => this.db.query<{ n: number }, []>(`SELECT COUNT(*) n FROM ${t}`).get()!.n);
+        const done = from.after ? this.db.query<{ n: number }, [number]>(
+          `SELECT COUNT(*) n FROM ${tables[from.table]} WHERE rowid<=?`
+        ).get(from.after)!.n : 0;
+        scan = { totals, done };
+      }
+    }
     return this.db
       .transaction(() => {
         this.flush();
@@ -232,12 +284,17 @@ export class PeerStore {
             .all(to.after);
           for (const r of rows) {
             add(t, rowKey(pk, r), r);
+            scan!.done++;
             to.after = Number(r._pos);
             if (full()) break;
           }
           if (rows.length < 64 && !full()) {
+            scan!.totals[to.table] = scan!.done;
+            scan!.done = 0;
             to.table++;
             to.after = 0;
+          } else {
+            scan!.totals[to.table] = Math.max(scan!.totals[to.table], scan!.done);
           }
         }
         if (to.table === tables.length && !full()) {
@@ -247,11 +304,17 @@ export class PeerStore {
             )
             .all(to.after);
           for (const r of batch) {
-            if (r.via !== peer) add(r.entity, JSON.parse(r.k));
+            // 历史空键没有唯一指向，保留序号以免已确认的游标倒退。
+            if (r.via !== peer && !(r.entity === "sessions" && r.k === "[null]")) add(r.entity, JSON.parse(r.k));
             to.after = r.seq;
             if (full()) break;
           }
         }
+        if (scan && to.table < tables.length) {
+          this.scans.set(peer, { ...scan, position: { ...to } });
+          return { from, to, head, entries, scan };
+        }
+        this.scans.delete(peer);
         return { from, to, head, entries };
       })
       .immediate();
@@ -274,6 +337,11 @@ export class PeerStore {
         this.db.exec("PRAGMA defer_foreign_keys=ON;UPDATE peer_local SET applying=1");
         const sessions = new Map<string, Row>();
         payloadBatch(this.db, () => {
+          const packed = packedStorage(this.db);
+          const messages = packed && entries.some(e => e.table === "messages")
+            ? this.db.query<{ n: number }, []>("SELECT COALESCE(MAX(rowid),0) n FROM messages").get()!.n : null;
+          const events = packed && entries.some(e => e.table === "ingest_events")
+            ? this.db.query<{ n: number }, []>("SELECT COALESCE(MAX(id),0) n FROM ingest_events").get()!.n : null;
           // 先固定本页涉及会话的差额，避免本页新增的 Turn 改变计算基数。
           for (const e of entries)
             if (e.table === "turns") {
@@ -288,6 +356,8 @@ export class PeerStore {
             }
           for (const entry of entries) this.merge(peer, entry, sessions);
           for (const [id, residual] of sessions) this.recount(id, residual);
+          if (messages !== null) compactMessageTools(this.db, messages);
+          if (events !== null) compactEventBodies(this.db, events);
         });
         this.db.query("INSERT OR REPLACE INTO peer_progress VALUES(?,?,?,?)").run(peer, to.stream, to.table, to.after);
         this.db.exec("UPDATE peer_local SET applying=0");
@@ -295,6 +365,11 @@ export class PeerStore {
       .immediate();
   }
   private merge(peer: string, entry: Entry, sessions: Map<string, Row>) {
+    // 滚动升级期间仍可能收到旧节点发来的完整会话。其余表和删除请求继续严格校验。
+    if (entry.table === "sessions" && entry.key.length === 1 && entry.key[0] === null && entry.row?.id === null) {
+      const id = legacySessionId(entry.row);
+      entry = { ...entry, key: [id], row: { ...entry.row, id } };
+    }
     const { table, key, row, version } = entry;
     const schema = this.schema.get(table);
     if (

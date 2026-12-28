@@ -11,7 +11,7 @@ import { databasePath, digest } from "../db/payloads";
 import { BridgeWire, type Role } from "./bridge-wire";
 import { chunkSize, receiveSeed } from "./bridge-seed";
 import { Devices, joinPrimary, type Device } from "./bridge-devices";
-import { PeerStore, progress } from "../db/peer-store";
+import { PeerStore } from "../db/peer-store";
 import { hostname } from "node:os";
 const peerFormat = 3;
 
@@ -224,7 +224,7 @@ export class Bridge {
       if (!wire.pair.enabled || !this.wire.pair.enabled || this.stopped) return;
       if (reply.from.stream !== hello.stream) throw Error("设备数据来源已变化");
       store.receive(device.peer, reply);
-      Object.assign(device, progress(offer, reply), { error: "", lastOk: new Date().toISOString() });
+      Object.assign(device, device.meter.update(offer, reply, wire.transferred), { error: "", lastOk: new Date().toISOString() });
       this.lastOk = device.lastOk;
       want = offer.to;
       if (!device.scanning && !device.remaining) break;
@@ -283,7 +283,7 @@ export class Bridge {
       if (request.kind !== "exchange") throw Error("需要双方使用对等同步协议");
       this.peers.receive(device.peer, request.offer);
       const reply = this.peers.page(device.peer, request.want);
-      Object.assign(device, progress(reply, request.offer));
+      Object.assign(device, device.meter.update(reply, request.offer, device.wire.transferred));
       return encode(reply);
     }
     if (request.kind === "push") return encode(mergePush(this.db, device.peer, request, this.onIngested));

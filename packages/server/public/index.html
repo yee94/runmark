@@ -8,7 +8,7 @@
   <meta name="color-scheme" content="dark" />
   <title>Runmark</title>
   <link rel="stylesheet" href="https://unpkg.com/@eficy/shadcn-ui@1.1.3/dist/index.css" />
-  <link rel="stylesheet" href="./style.css?v=bridge-3" />
+  <link rel="stylesheet" href="./style.css?v=bridge-5" />
 </head>
 <body>
   <div class="ambient" aria-hidden="true">
@@ -176,7 +176,9 @@
     const selectedArchiveId = signal('archive-041')
     const selectedAgentId = signal('agent-matter-archive')
     const selectedAgentRunId = signal('run-20260708-1432')
-    const selectedProviderId = signal('provider-openai-prod')
+    const selectedProviderId = signal('')
+    const expandedHistoryIds = signal({})
+    const bridgeAdvancedOpen = signal(false)
     const selectedHelpArticleId = signal('quickstart')
     let embedApiKey = ''
     let embedOrigin = null
@@ -563,8 +565,10 @@
       fetchData(false, true)
     }
 
-    const routeStateMod = await loadModule('./modules/route-state.js?v=session-trace-20260820-2')
+    const routeStateMod = await loadModule('./modules/route-state.js?v=config-1')
     const {
+      parseSystemConfigHash,
+      systemConfigHash,
       parseTraceRouteHash,
       serializeTraceRouteHash,
       canonicalizeTraceTypes,
@@ -599,6 +603,9 @@
       const [path, query = ''] = raw.split('?')
       const params = new URLSearchParams(query)
       const parts = path.split('/').filter(Boolean)
+      if (parts[0] === 'system-config') {
+        return { tab: 'system-config', sessionId: null, agentRunId: null, config: parseSystemConfigHash(hash) }
+      }
       if (parts[0] === 'agent-runs' && parts[1]) {
         return { tab: 'agent-runs', sessionId: null, agentRunId: decodeURIComponent(parts[1]), types: [], node: null, child: null }
       }
@@ -627,6 +634,11 @@
         activeTab.value = r.tab
         routeSessionId.value = r.sessionId
         routeAgentRunId.value = r.agentRunId
+        if (r.config) {
+          selectedProviderId.value = r.config.selected
+          expandedHistoryIds.value = r.config.expanded
+          bridgeAdvancedOpen.value = !!r.config.advanced
+        }
         if (r.agentRunId) selectedAgentRunId.value = r.agentRunId
         if (r.tab === 'matters') {
           if (r.matterId) selectedMatterId.value = r.matterId
@@ -821,6 +833,10 @@
     }
 
     function navigate(tab, sessionId) {
+      if (tab === 'system-config') {
+        writeDashboardHash(systemConfigHash(peek(selectedProviderId), peek(expandedHistoryIds), peek(bridgeAdvancedOpen)))
+        return
+      }
       if (sessionId) {
         writeDashboardHash(serializeTraceRouteHash({
           kind: 'sessions',
@@ -2431,10 +2447,23 @@
     let SystemConfigPage = null
     async function loadSystemConfigPage() {
       if (SystemConfigPage) return
-      const mod = await loadModule('./modules/system-config.eficy.js?v=peer-1')
+      const mod = await loadModule('./modules/system-config.eficy.js?v=config-2')
       SystemConfigPage = mod.createSystemConfigPage({
         apiFetch,
         selectedProviderId,
+        expandedHistoryIds,
+        advancedOpen: bridgeAdvancedOpen,
+        openConfig(selected, expanded = {}, { replace = false, advanced = false } = {}) {
+          if (peek(activeTab) !== 'system-config') return
+          const hash = systemConfigHash(selected, expanded, advanced)
+          if (!replace) return writeDashboardHash(hash)
+          if (location.hash !== hash) history.replaceState(null, '', hash)
+          batch(() => {
+            selectedProviderId.value = selected
+            expandedHistoryIds.value = expanded
+            bridgeAdvancedOpen.value = advanced
+          })
+        },
         activeTab,
         cursorStatus,
         cursorDialogOpen,

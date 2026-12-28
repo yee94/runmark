@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## 1.0.2 (Server) - 2026-12-28
+
+**Upgrade manually.** Pause synchronization and writes, then back up the database, monthly files, and device state. [Upgrade guide](https://github.com/yee94/runmark/blob/server-v1.0.2/docs/deployment.md)
+
+- Repair historical sessions with missing IDs during peer startup and reject new events without a session ID.
+- Show per-device scan progress, transfer rates and estimated remaining time.
+- Preserve direct links to providers, Cursor billing, individual devices and advanced settings. Add `RUNMARK_LISTEN_HOST` for deployments that need an explicit bind address.
+
 ## 1.0.0 (Server) - 2026-12-28
 
 **Upgrade manually.** Back up the database, monthly files, and configuration before switching versions. Follow the [upgrade guide](https://github.com/yee94/runmark/blob/server-v1.0.0/docs/deployment.md).

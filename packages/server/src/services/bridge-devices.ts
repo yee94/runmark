@@ -4,9 +4,51 @@ import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { digest } from "../db/payloads";
 import { BridgeWire } from "./bridge-wire";
+import { progress, type Page } from "../db/peer-store";
+
+type Sample = { at: number; bytes: number; sending?: number; receiving?: number };
+
+// 每台设备保留最近一分钟的进度采样，断线、重扫或暂停后重新估速。
+export class HistoryMeter {
+  private samples: Sample[] = [];
+  private latest?: ReturnType<typeof progress>;
+
+  update(sent: Page, received: Page, bytes: number, at = Date.now()) {
+    const state = this.latest = progress(sent, received);
+    const last = this.samples.at(-1);
+    if (!state.scanning || (last && (at - last.at > 30000 || at < last.at ||
+        (state.sending && state.sending.done < (last.sending ?? 0)) ||
+        (state.receiving && state.receiving.done < (last.receiving ?? 0))))) this.samples = [];
+    if (state.scanning && (!this.samples.length || at - last!.at >= 1000)) {
+      this.samples = this.samples.filter(s => s.at >= at - 60000);
+      this.samples.push({ at, bytes, sending: state.sending?.done, receiving: state.receiving?.done });
+    }
+    return { scanning: state.scanning, remaining: state.remaining };
+  }
+
+  summary(active: boolean, bytes: number, now = Date.now()) {
+    const state = this.latest;
+    if (!state?.scanning || (!state.sending && !state.receiving)) return;
+    if (!active) this.samples = [];
+    const first = this.samples[0], last = this.samples.at(-1);
+    const live = active && last && now - last.at < 30000;
+    const recent = this.samples.find(s => s.at >= now - 10000);
+    const speed = live && recent && now > recent.at ? Math.round(1000 * (bytes - recent.bytes) / (now - recent.at)) : 0;
+    const directions = (['sending', 'receiving'] as const).flatMap(direction => {
+      const scan = state[direction];
+      if (!scan) return [];
+      const start = first?.[direction];
+      const eta = live && start !== undefined && now - first.at >= 5000 && scan.done > start && scan.total > scan.done
+        ? Math.ceil((scan.total - scan.done) * (now - first.at) / (scan.done - start) / 1000) : null;
+      return [{ ...scan, direction, eta }];
+    });
+    return { bytes, speed, directions };
+  }
+}
 
 type Registration = { peer: string; name: string; enabled: boolean; endpoint?: string };
 export type Device = Registration & {
+  meter: HistoryMeter;
   wire: BridgeWire;
   cursor: number | null;
   lastOk: string | null;
@@ -36,6 +78,7 @@ export class Devices {
   private add(row: Registration) {
     const device: Device = {
       ...row,
+      meter: new HistoryMeter(),
       wire: this.owner.channel(row.peer, row.endpoint),
       cursor: null,
       lastOk: null,
@@ -121,6 +164,7 @@ export class Devices {
         total: d.total,
         error: d.error,
         scanning: d.scanning,
+        history: d.meter.summary(phase === '合并历史', d.wire.transferred),
         remaining: d.remaining,
       };
     });

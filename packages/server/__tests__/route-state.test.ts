@@ -5,10 +5,27 @@ import {
   canonicalizeTraceTypes,
   parseTraceRouteHash,
   parseTraceRouteQuery,
+  parseSystemConfigHash,
+  systemConfigHash,
   serializeTraceRouteHash,
   serializeTraceRouteQuery,
   toggleTraceTypeSelection,
 } from "../public/modules/route-state.js";
+
+describe("system config routes", () => {
+  it("round-trips provider IDs, Cursor and expanded bridge devices", () => {
+    for (const id of ["a+b/甲?&", "cursor-billing", "runmark-bridge"]) {
+      expect(parseSystemConfigHash(systemConfigHash(id)).selected).toBe(id);
+    }
+    const hash = systemConfigHash("runmark-bridge", { a: true, b: false, c: true }, true);
+    expect(hash).toBe("#/system-config?type=bridge&device=a&device=c&advanced=1");
+    expect(parseSystemConfigHash(hash)).toEqual({ selected: "runmark-bridge", expanded: { a: true, c: true }, advanced: true });
+    expect(parseSystemConfigHash("#/system-config/bridge/a").expanded).toEqual({ a: true });
+    expect(parseSystemConfigHash("#/system-config/cursor").selected).toBe("cursor-billing");
+    expect(parseSystemConfigHash("#/system-config/provider/abc").selected).toBe("abc");
+    expect(parseSystemConfigHash("#/system-config").selected).toBe("");
+  });
+});
 
 describe("trace route state", () => {
   it("keeps the same fixed category order as the trace helpers", () => {

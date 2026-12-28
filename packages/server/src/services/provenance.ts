@@ -211,6 +211,7 @@ export function ingestWithProvenance(
   const hasPayloadRefs = hasPayloadRefsTable(db);
   for (const [index, event] of events.entries()) {
     try {
+      if (typeof event.session_id !== "string" || !event.session_id.trim()) throw Error("session_id is required");
       const appliedEvents = db.transaction((): IngestEvent[] => {
         rememberMetadataBaseline(db, event.session_id);
         const entity = identity(event);

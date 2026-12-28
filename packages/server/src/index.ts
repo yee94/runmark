@@ -45,6 +45,7 @@ logger.info("server starting", {
 });
 
 const server = Bun.serve({
+  hostname: config.listenHost,
   fetch: (request) => current.app.fetch(request),
   idleTimeout: 255,
   port: config.port,

@@ -8,6 +8,7 @@ export function getServerVersion(): string {
 export interface ServerConfig {
   bridge?: import('./services/bridge').BridgeConfig;
   port: number;
+  listenHost?: string;
   apiKey: string;
   dbPath: string;
   /** 未指定时沿用数据库中的开关；关闭新外置写入不会禁用已有引用读取。 */
@@ -104,6 +105,7 @@ export function loadConfig(): ServerConfig {
   return {
     bridge: directory && (role === 'peer' || role === 'primary' || role === 'replica') ? { directory, role } : undefined,
     port: Number(env("RUNMARK_PORT") ?? 3456),
+    listenHost: env("RUNMARK_LISTEN_HOST") || undefined,
     apiKey,
     dbPath: env("RUNMARK_DB_PATH") ?? "data/agent-tracker.db",
     payloadSharding: env("RUNMARK_PAYLOAD_SHARDING") === undefined ? undefined : env("RUNMARK_PAYLOAD_SHARDING") === "true",

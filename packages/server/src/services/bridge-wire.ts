@@ -20,7 +20,7 @@ const defaults: Pair = { enabled: false, peer: "", endpoint: "", limitKiB: 512, 
 /** 单个调度队列供所有请求共享。每次最多发 32 KiB，连接重试也不能绕过限速。 */
 export class Bandwidth {
   private next = 0;
-  stream(data: Buffer, limit: () => number) {
+  stream(data: Buffer, limit: () => number, onChunk?: (size: number) => void) {
     let position = 0;
     return new ReadableStream<Uint8Array>({
       pull: async (controller) => {
@@ -32,6 +32,7 @@ export class Bandwidth {
         await Bun.sleep(Math.ceil(this.next - now));
         if (!limit()) return controller.error(new Error("同步暂停"));
         controller.enqueue(chunk);
+        onChunk?.(chunk.length);
         position += chunk.length;
         if (position === data.length) controller.close();
       },
@@ -41,6 +42,7 @@ export class Bandwidth {
 
 /** 每端持有独立的 X25519 身份，首次配对后固定对方公钥。私钥与数据库、备份隔离。 */
 export class BridgeWire {
+  transferred = 0;
   readonly publicKey: string;
   readonly role: Role;
   readonly directory: string;
@@ -138,6 +140,7 @@ export class BridgeWire {
     const decipher = createDecipheriv("aes-256-gcm", this.key(this.settings.peer, direction), data.subarray(0, 12));
     decipher.setAuthTag(data.subarray(12, 28));
     const raw = Buffer.concat([decipher.update(data.subarray(28)), decipher.final()]);
+    this.transferred += data.length;
     return zstdDecompressSync(raw, { maxOutputLength: 128 * 1024 * 1024 });
   }
 
@@ -157,7 +160,8 @@ export class BridgeWire {
     return this.bandwidth.stream(data, () =>
       this.settings.enabled && peer === this.settings.peer && (!this.parent || this.parent.pair.enabled || pairing)
         ? Math.min(this.parent?.pair.limitKiB ?? this.settings.limitKiB, peerRate)
-        : 0
+        : 0,
+      size => { this.transferred += size; }
     );
   }
 

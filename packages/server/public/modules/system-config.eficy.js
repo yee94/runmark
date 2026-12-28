@@ -11,6 +11,9 @@ export function createSystemConfigPage(ctx) {
   const {
     apiFetch,
     selectedProviderId,
+    expandedHistoryIds,
+    advancedOpen,
+    openConfig,
     activeTab,
     cursorStatus,
     cursorDialogOpen,
@@ -43,13 +46,30 @@ export function createSystemConfigPage(ctx) {
   const inviteNow = signal(Date.now())
   let inviteDevices = []
   const joinCode = signal('')
-  const advancedOpen = signal(false)
   const limitDraft = signal('')
   const secondsDraft = signal('')
   const settingsDirty = signal(false)
   const removeDeviceTarget = signal(null)
   const removeDeviceError = signal('')
   const bridgeSelected = computed(() => selectedProviderId.value === BRIDGE_ID)
+  let focusedSection = ''
+  effect(() => {
+    if (activeTab.value !== 'system-config' || !bridgeSelected.value || !bridge.value) {
+      focusedSection = ''
+      return
+    }
+    const id = Object.keys(expandedHistoryIds.value).at(-1)
+    const target = advancedOpen.value ? 'bridge-advanced' : id ? `bridge-device-${id}` : ''
+    if (!target) { focusedSection = ''; return }
+    if (target === focusedSection) return
+    const frame = requestAnimationFrame(() => {
+      const section = document.getElementById(target)
+      if (!section) return
+      focusedSection = target
+      section.scrollIntoView({ block: 'center' })
+    })
+    return () => cancelAnimationFrame(frame)
+  })
   let bridgeLoading = false
   let copyResetTimer = 0
 
@@ -94,6 +114,22 @@ export function createSystemConfigPage(ctx) {
     return String(m).padStart(2, '0') + ':' + String(s).padStart(2, '0')
   }
 
+  const historyLabels = {
+    sessions:'会话', messages:'消息', turns:'推理', tool_calls:'工具调用', native_sessions:'原生会话',
+    otlp_projections:'追踪关联', ingest_events:'上报事件', matter_archives:'事项', matter_sessions:'事项会话',
+    matter_workflow:'事项状态', matter_workflow_events:'状态变更', memories:'记忆', memory_sources:'记忆来源',
+    memory_operations:'记忆操作', memory_recall_stats:'召回统计', session_summaries:'会话摘要',
+    project_boards:'项目看板', bridge_conflicts:'冲突版本',
+  }
+  const historyPct = p => p.total ? Math.min(100, Math.floor(p.done * 1000 / p.total) / 10) : 0
+  const historyCount = p => `${p.done.toLocaleString()} / ${p.total.toLocaleString()}`
+  function historyEta(seconds) {
+    if (!seconds) return '估算中'
+    const minutes = Math.ceil(seconds / 60)
+    if (seconds < 60) return `约 ${seconds} 秒`
+    if (minutes < 60) return `约 ${minutes} 分钟`
+    return `约 ${Math.floor(minutes / 60)} 小时` + (minutes % 60 ? ` ${minutes % 60} 分钟` : '')
+  }
   function progressSummary(item) {
     if (item?.scanning) return {isBaseline:false,pct:0,primary:'合并历史',detail:'保留两端已有记录'}
     if (item?.pending) return {isBaseline:false,pct:0,primary:`待上传 ${item.pending} 条`,detail:'本机已保存，连接后自动合并'}
@@ -199,7 +235,7 @@ export function createSystemConfigPage(ctx) {
         bridge.value = null
         if (peek(selectedProviderId) === BRIDGE_ID) {
           const fallback = peek(providers)[0]?.id || CURSOR_CONFIG_ID
-          selectedProviderId.value = fallback
+          openConfig(fallback, {}, { replace: true })
         }
         return
       }
@@ -226,7 +262,7 @@ export function createSystemConfigPage(ctx) {
       if (peek(activeTab) === 'system-config' && peek(bridgeSelected)) {
         loadBridge(true)
       }
-    }, 5000)
+    }, 2000)
     return () => clearInterval(timer)
   })
 
@@ -392,6 +428,11 @@ export function createSystemConfigPage(ctx) {
     }
   }
 
+  function toggleHistoryExpanded(deviceId) {
+    const cur = peek(expandedHistoryIds)
+    openConfig(BRIDGE_ID, { ...cur, [deviceId]: !cur[deviceId] }, { advanced: peek(advancedOpen) })
+  }
+
   async function mutateBridgeDevice(device, action) {
     if (!device?.id || peek(bridgeDeviceBusyId)) return
     bridgeDeviceBusyId.value = device.id
@@ -403,6 +444,12 @@ export function createSystemConfigPage(ctx) {
       if (action === 'remove') {
         removeDeviceTarget.value = null
         removeDeviceError.value = ''
+        const curExpanded = peek(expandedHistoryIds)
+        if (curExpanded[device.id]) {
+          const nextExpanded = { ...curExpanded }
+          delete nextExpanded[device.id]
+          if (peek(bridgeSelected)) openConfig(BRIDGE_ID, nextExpanded, { replace: true, advanced: peek(advancedOpen) })
+        }
         setBridgeNotice(`已移除设备「${device.name || '未命名设备'}」`, 'ok')
       } else {
         setBridgeNotice(action === 'pause' ? `已暂停「${device.name || '未命名设备'}」同步` : `已恢复「${device.name || '未命名设备'}」同步`, 'ok')
@@ -566,53 +613,192 @@ export function createSystemConfigPage(ctx) {
                   </div>
                   {devices.map((d) => {
                     const prog = progressSummary(d)
+                    const scans = d.history?.directions || []
+                    const hasHistory = scans.length > 0
+                    const historyOpen = hasHistory && Boolean(expandedHistoryIds.value[d.id])
+                    const drawerId = `bridge-history-${d.id}`
                     const rowBusy = deviceBusy === d.id
+                    const deviceName = d.name || '未命名设备'
                     return (
-                      <div key={d.id} className="bridge-device-row">
-                        <div className="bridge-device-name-cell">
-                          <ConfigIcon type="device" />
-                          <div className="bridge-device-name-copy">
-                            <span className="bridge-device-name">{d.name || '未命名设备'}</span>
-                            {d.error ? <span className="bridge-device-error" title={d.error}>{d.error}</span> : null}
+                      <div key={d.id} id={`bridge-device-${d.id}`} className={'bridge-device-item' + (historyOpen ? ' bridge-device-item--open' : '')}>
+                        <div className="bridge-device-row">
+                          <div className="bridge-device-name-cell">
+                            <ConfigIcon type="device" />
+                            <div className="bridge-device-name-copy">
+                              <span className="bridge-device-name">{deviceName}</span>
+                              {d.error ? <span className="bridge-device-error" title={d.error}>{d.error}</span> : null}
+                            </div>
                           </div>
-                        </div>
-                        <div className="bridge-device-progress">
-                          {prog.isBaseline ? (
-                            <div className="bridge-mini-progress">
-                              <div className="bridge-mini-progress-label">
-                                <span>{prog.primary}</span>
-                                <small>{prog.detail}</small>
+                          <div className="bridge-device-progress">
+                            {hasHistory ? (
+                              <button
+                                type="button"
+                                className={'bridge-progress-trigger' + (historyOpen ? ' bridge-progress-trigger--open' : '')}
+                                aria-expanded={historyOpen}
+                                aria-controls={drawerId}
+                                aria-label={`${historyOpen ? '收起' : '展开'} ${deviceName} 历史同步明细`}
+                                title={historyOpen ? '收起同步明细' : '查看同步明细'}
+                                onClick={() => toggleHistoryExpanded(d.id)}
+                              >
+                                <span className="bridge-progress-bars">
+                                  {scans.map((s) => {
+                                    const pct = historyPct(s)
+                                    const dirLabel = scans.length > 1
+                                      ? (s.direction === 'sending' ? '发送' : '接收')
+                                      : (s.direction === 'sending' ? '发送进度' : '接收进度')
+                                    return (
+                                      <span className="bridge-mini-progress" key={s.direction}>
+                                        <span className="bridge-mini-progress-label">
+                                          <span className="bridge-mini-progress-title">{dirLabel}</span>
+                                          <b className="digits">{pct}%</b>
+                                        </span>
+                                        <span className="bridge-progress-track" role="progressbar" aria-label={`${dirLabel}历史扫描进度`} aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100}>
+                                          <span
+                                            className={'bridge-progress-fill' + (s.direction === 'receiving' ? ' bridge-progress-fill--recv' : '')}
+                                            style={{ width: `${pct}%` }}
+                                          />
+                                        </span>
+                                      </span>
+                                    )
+                                  })}
+                                </span>
+                                <span className="bridge-progress-caret" aria-hidden="true">
+                                  <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                                    <path d="m6 9 6 6 6-6" />
+                                  </svg>
+                                </span>
+                              </button>
+                            ) : prog.isBaseline ? (
+                              <div className="bridge-mini-progress">
+                                <div className="bridge-mini-progress-label">
+                                  <span>{prog.primary}</span>
+                                  <small>{prog.detail}</small>
+                                </div>
+                                <div className="bridge-progress-track" role="progressbar" aria-valuenow={prog.pct} aria-valuemin={0} aria-valuemax={100}>
+                                  <div className="bridge-progress-fill" style={{ width: `${prog.pct}%` }} />
+                                </div>
                               </div>
-                              <div className="bridge-progress-track" role="progressbar" aria-valuenow={prog.pct} aria-valuemin={0} aria-valuemax={100}>
-                                <div className="bridge-progress-fill" style={{ width: `${prog.pct}%` }} />
+                            ) : (
+                              <span className="bridge-device-progress-text">{prog.primary}</span>
+                            )}
+                          </div>
+                          <span className="bridge-device-time">{formatBridgeTime(d.lastOk)}</span>
+                          <span className="bridge-device-status">
+                            <span className={bridgeStateClass(d)}>{d.phase || (d.enabled ? '等待连接' : '已暂停')}</span>
+                          </span>
+                          <span className="bridge-device-actions">
+                            <GlassButton
+                              type="button"
+                              className="mock-action-btn mock-action-btn--sm"
+                              disabled={Boolean(deviceBusy) || busy}
+                              onClick={() => mutateBridgeDevice(d, d.enabled ? 'pause' : 'resume')}
+                            >
+                              {rowBusy ? '处理中…' : (d.enabled ? '暂停' : '恢复')}
+                            </GlassButton>
+                            <GlassButton
+                              type="button"
+                              className="mock-action-btn mock-action-btn--sm mock-action-btn--danger"
+                              disabled={Boolean(deviceBusy) || busy}
+                              onClick={() => { removeDeviceError.value = ''; removeDeviceTarget.value = d }}
+                            >
+                              移除
+                            </GlassButton>
+                          </span>
+                        </div>
+                        {historyOpen ? (
+                          <div id={drawerId} className="bridge-history-drawer" role="region" aria-label={`${deviceName} 历史同步明细`}>
+                            <div className="bridge-history-telemetry">
+                              <div className="bridge-history-telemetry-title">
+                                <span>历史同步明细</span>
+                                {scans.length > 1 ? <span className="bridge-history-tag">双向</span> : null}
+                              </div>
+                              <div className="bridge-history-telemetry-meta">
+                                <span className="bridge-history-metric" title="本次服务启动以来，该设备双向收发的加密数据量及近期平均速度">
+                                  <span>本次传输</span>
+                                  <b className="digits">{formatBytes(d.history?.bytes)}</b>
+                                </span>
+                                <span className="bridge-history-sep" aria-hidden="true">·</span>
+                                <span className="bridge-history-metric" title="本次服务启动以来，该设备双向收发的加密数据量及近期平均速度">
+                                  <span>速率</span>
+                                  <b className="digits">{formatBytes(d.history?.speed)}/s</b>
+                                </span>
+                                <button
+                                  type="button"
+                                  className="bridge-text-btn bridge-history-collapse"
+                                  onClick={() => toggleHistoryExpanded(d.id)}
+                                >
+                                  收起
+                                </button>
                               </div>
                             </div>
-                          ) : (
-                            <span className="bridge-device-progress-text">{prog.primary}</span>
-                          )}
-                        </div>
-                        <span className="bridge-device-time">{formatBridgeTime(d.lastOk)}</span>
-                        <span>
-                          <span className={bridgeStateClass(d)}>{d.phase || (d.enabled ? '等待连接' : '已暂停')}</span>
-                        </span>
-                        <span className="bridge-device-actions">
-                          <GlassButton
-                            type="button"
-                            className="mock-action-btn mock-action-btn--sm"
-                            disabled={Boolean(deviceBusy) || busy}
-                            onClick={() => mutateBridgeDevice(d, d.enabled ? 'pause' : 'resume')}
-                          >
-                            {rowBusy ? '处理中…' : (d.enabled ? '暂停' : '恢复')}
-                          </GlassButton>
-                          <GlassButton
-                            type="button"
-                            className="mock-action-btn mock-action-btn--sm mock-action-btn--danger"
-                            disabled={Boolean(deviceBusy) || busy}
-                            onClick={() => { removeDeviceError.value = ''; removeDeviceTarget.value = d }}
-                          >
-                            移除
-                          </GlassButton>
-                        </span>
+                            <div className="bridge-history-sections">
+                              {scans.map((s) => {
+                                const dirText = s.direction === 'sending' ? '发送' : '接收'
+                                const part = Array.isArray(s.parts) ? s.parts.find((p) => p.table === s.current) : null
+                                const visibleParts = Array.isArray(s.parts) ? s.parts.filter((p) => p.total > 0) : []
+                                const currentLabel = historyLabels[s.current] || s.current
+                                return (
+                                  <div key={s.direction} className="bridge-history-section">
+                                    <div className="bridge-history-dir-head">
+                                      <div className="bridge-history-dir-main">
+                                        <span className={'bridge-history-dir-dot' + (s.direction === 'receiving' ? ' bridge-history-dir-dot--recv' : '')} aria-hidden="true" />
+                                        <span className="bridge-history-dir-name">{dirText}</span>
+                                        <b className="bridge-history-dir-pct digits">{historyPct(s)}%</b>
+                                        {part ? (
+                                          <span className="bridge-history-current">
+                                            <span className="bridge-history-sep" aria-hidden="true">·</span>
+                                            <span>当前 {currentLabel}</span>
+                                            <b className="digits">{historyPct(part)}%</b>
+                                            <span className="bridge-history-current-count digits">({historyCount(part)} 条)</span>
+                                          </span>
+                                        ) : null}
+                                      </div>
+                                      <div className="bridge-history-dir-stats digits">
+                                        <span>总计 {historyCount(s)} 条</span>
+                                        {d.phase === '合并历史' ? (
+                                          <span className="bridge-history-eta" title="根据近一分钟扫描条数估算，数据类型变化时会调整">
+                                            {s.eta ? '剩余' + historyEta(s.eta) : '正在估算剩余时间'}
+                                          </span>
+                                        ) : null}
+                                      </div>
+                                    </div>
+                                    {visibleParts.length ? (
+                                      <div className="bridge-history-parts">
+                                        {visibleParts.map((p) => {
+                                          const pct = historyPct(p)
+                                          const isCurrent = p.table === s.current
+                                          const isDone = !isCurrent && p.done >= p.total && p.total > 0
+                                          const stateCls = isCurrent
+                                            ? ' bridge-history-part--current'
+                                            : isDone
+                                              ? ' bridge-history-part--done'
+                                              : ' bridge-history-part--pending'
+                                          return (
+                                            <div key={p.table} className={'bridge-history-part' + stateCls}>
+                                              <span className="bridge-history-part-dot" aria-hidden="true" />
+                                              <span className="bridge-history-part-name" title={historyLabels[p.table] || p.table}>
+                                                {historyLabels[p.table] || p.table}
+                                              </span>
+                                              <span className="bridge-history-part-count digits">{historyCount(p)}</span>
+                                              <b className="bridge-history-part-pct digits">{pct}%</b>
+                                              {pct > 0 ? (
+                                                <span className="bridge-history-part-bar" aria-hidden="true">
+                                                  <span style={{ width: `${pct}%` }} />
+                                                </span>
+                                              ) : null}
+                                            </div>
+                                          )
+                                        })}
+                                      </div>
+                                    ) : (
+                                      <div className="bridge-history-empty">暂无可统计的分项记录</div>
+                                    )}
+                                  </div>
+                                )
+                              })}
+                            </div>
+                          </div>
+                        ) : null}
                       </div>
                     )
                   })}
@@ -744,12 +930,12 @@ export function createSystemConfigPage(ctx) {
           </div>
         ) : null}
 
-        <div className="model-list-panel bridge-advanced-panel">
+        <div id="bridge-advanced" className="model-list-panel bridge-advanced-panel">
           <button
             type="button"
             className="bridge-advanced-toggle"
             aria-expanded={advancedOpen.value}
-            onClick={() => { advancedOpen.value = !advancedOpen.value }}
+            onClick={() => openConfig(BRIDGE_ID, peek(expandedHistoryIds), { advanced: !peek(advancedOpen) })}
           >
             <div className="bridge-advanced-heading">
               <span className="bridge-advanced-title">高级设置</span>
@@ -884,11 +1070,18 @@ export function createSystemConfigPage(ctx) {
       providerId: m.provider_id,
       enabled: !!m.enabled,
     }))
-    if (![BRIDGE_ID, CURSOR_CONFIG_ID].includes(selectedProviderId.value) && !providers.value.find((p) => p.id === selectedProviderId.value) && providers.value[0]) {
-      selectedProviderId.value = providers.value[0].id
-    }
-    syncProviderEditDraft()
   }
+
+  effect(() => {
+    if (activeTab.value !== 'system-config') return
+    const id = selectedProviderId.value
+    if (id === BRIDGE_ID || id === CURSOR_CONFIG_ID) return
+    const provider = providers.value.find(p => p.id === id)
+    if (provider) syncProviderEditDraft(provider)
+    else if (providers.value.length) queueMicrotask(() => {
+      if (peek(selectedProviderId) === id && peek(providers).length) openConfig(peek(providers)[0].id, {}, { replace: true })
+    })
+  })
 
   function syncProviderEditDraft(provider = providerById(selectedProviderId.value)) {
     if (!provider?.id) return
@@ -1043,8 +1236,8 @@ export function createSystemConfigPage(ctx) {
         return
       }
       providerDialogOpen.value = false
-      if (data.providerId) selectedProviderId.value = data.providerId
       await loadSystemConfig()
+      if (data.providerId) openConfig(data.providerId)
     } finally {
       providerSaving.value = false
     }
@@ -1066,8 +1259,8 @@ export function createSystemConfigPage(ctx) {
         return
       }
       modelDialogOpen.value = false
-      selectedProviderId.value = draft.provider_id
       await loadSystemConfig()
+      openConfig(draft.provider_id)
     } finally {
       modelSaving.value = false
     }
@@ -1146,7 +1339,7 @@ export function createSystemConfigPage(ctx) {
     return (
       <div
         className={'provider-config-row' + (active ? ' provider-config-row--active' : '')}
-        onClick={() => { selectedProviderId.value = provider.id; syncProviderEditDraft(provider) }}
+        onClick={() => openConfig(provider.id)}
       >
         <div className="provider-config-main">
           <ConfigIcon type="provider" />
@@ -1168,7 +1361,7 @@ export function createSystemConfigPage(ctx) {
     return (
       <div
         className={'provider-config-row' + (active ? ' provider-config-row--active' : '')}
-        onClick={() => { selectedProviderId.value = CURSOR_CONFIG_ID }}
+        onClick={() => openConfig(CURSOR_CONFIG_ID)}
       >
         <div className="provider-config-main">
           <ConfigIcon type="key" />
@@ -1379,7 +1572,7 @@ export function createSystemConfigPage(ctx) {
                 <button
                   type="button"
                   className={'provider-config-row' + (bridgeSelected.value ? ' provider-config-row--active' : '')}
-                  onClick={() => { selectedProviderId.value = BRIDGE_ID; loadBridge(true) }}
+                  onClick={() => { openConfig(BRIDGE_ID); loadBridge(true) }}
                 >
                   <div className="provider-config-main">
                     <ConfigIcon type="sync" />

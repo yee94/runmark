@@ -5,12 +5,15 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SCHEMA_SQL } from "../src/db/schema";
-import { initializePayloadStorage, hydrateTools } from "../src/db/payloads";
+import { initializePayloadStorage, hydrateTools, hydratePayloads } from "../src/db/payloads";
 import { Bridge } from "../src/services/bridge";
+import { HistoryMeter } from "../src/services/bridge-devices";
 import { ingestService } from "../src/services/ingest";
 import { ProjectBoard } from "../src/services/project-board";
 import { adoptCommonHistory, PeerStore } from "../src/db/peer-store";
 import { initCheckpoint, installLog, origin } from "../src/db/bridge-log";
+import { packSnapshot } from "../src/db/storage-conversion";
+import { hydrateMessageTools } from "../src/db/message-tools";
 
 const cleanup: Array<() => void> = [];
 afterEach(() => {
@@ -82,6 +85,118 @@ function node(name: string) {
   return { db, bridge, post, write, directory, sync };
 }
 type Site = ReturnType<typeof node>;
+test("history progress counts scanned rows across holes, retries and restart, then collapses", () => {
+  const a = node('scan'), b = node('receiver');
+  a.db.exec(`WITH RECURSIVE ids(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM ids WHERE i<800)
+    INSERT INTO sessions(rowid,id,agent,started_at) SELECT i*10,'s'||i,'test','today' FROM ids`);
+  const sender = a.bridge.peers!, receiver = b.bridge.peers!;
+  const first = sender.page('b', receiver.position('a', sender.stream));
+  expect(first.scan?.totals[0]).toBe(801);
+  expect(first.scan?.done).toBe(256);
+  expect(first.to.after).toBeGreaterThan(2000);
+  expect(sender.page('b', first.from).scan).toEqual(first.scan);
+  receiver.receive('a', first);
+  const next = new PeerStore(a.db, 'a').page('b', receiver.position('a',sender.stream));
+  expect(next.scan?.done).toBe(512);
+  const meter = new HistoryMeter();
+  meter.update(first,first,1000,0);
+  meter.update(next,next,61000,6000);
+  const status = meter.summary(true,61000,6000)!;
+  expect(status.speed).toBe(10000);
+  expect(status.directions.map(d=>d.direction)).toEqual(['sending','receiving']);
+  expect(status.directions[0].parts[0]).toEqual({table:'sessions',total:801,done:512});
+  expect(status.directions[0].eta).toBeGreaterThan(0);
+  expect(meter.summary(false,61000,6000)?.speed).toBe(0);
+  expect(meter.summary(false,61000,6000)?.directions[0].eta).toBeNull();
+  meter.update({...next,scan:undefined},next,62000,7000);
+  expect(meter.summary(true,62000,7000)?.directions).toHaveLength(1);
+  const last = sender.page('b', sender.page('b',next.to).to);
+  expect(meter.update(last,last,63000,8000).scanning).toBe(false);
+  expect(meter.summary(true,63000,8000)).toBeUndefined();
+});
+test("legacy NULL sessions get stable distinct keys across copies, replay, restart and forwarding", () => {
+  function site(name: string, offset: number) {
+    const db = new Database(":memory:");
+    cleanup.push(() => db.close());
+    db.exec(SCHEMA_SQL);
+    initializePayloadStorage(db);
+    if (offset) {
+      db.exec(`INSERT INTO sessions(rowid,id,agent,started_at,total_tokens) VALUES
+        (${offset},NULL,'codebuddy','day1',12),(${offset+1},NULL,'codebuddy','day1',12),
+        (${offset+2},NULL,'codebuddy','day2',9),(${offset+3},'','codebuddy','day3',1)`);
+    }
+    const store = new PeerStore(db, name);
+    return { db, store, rows: () => db.query('SELECT id,started_at,total_tokens FROM sessions ORDER BY id').all() };
+  }
+  const a = site('a',1), b = site('b',700), c = site('c',0);
+  expect(a.rows()).toEqual(b.rows());
+  expect(a.rows()).toHaveLength(4);
+  expect(a.db.query('SELECT count(DISTINCT id) n,sum(total_tokens) tokens FROM sessions').get()).toEqual({n:4,tokens:34});
+  expect(a.db.query('SELECT id FROM sessions WHERE id IS NULL').get()).toBeNull();
+  const page = a.store.page('b', b.store.position('a',a.store.stream));
+  expect(page.entries).toHaveLength(4);
+  b.store.receive('a',page);
+  const restarted = new PeerStore(b.db,'b');
+  expect(restarted.position('a',a.store.stream)).toEqual(page.to);
+  c.store.receive('b',restarted.page('c',c.store.position('b',restarted.stream)));
+  a.store.receive('c',c.store.page('a',a.store.position('c',c.store.stream)));
+  expect(c.rows()).toEqual(a.rows());
+  expect(b.rows()).toEqual(a.rows());
+  expect(() => c.db.exec("INSERT INTO sessions(agent,started_at) VALUES('x','y')")).toThrow();
+  expect(() => c.db.exec('UPDATE sessions SET id=NULL')).toThrow();
+  const legacy = structuredClone(page);
+  legacy.entries = legacy.entries.filter(e => e.row?.started_at === 'day2');
+  legacy.entries[0].key = [null];
+  legacy.entries[0].row!.id = null;
+  c.store.receive('old', legacy);
+  expect(c.rows()).toEqual(a.rows());
+  legacy.entries[0].row = null;
+  legacy.entries[0].version.deleted = true;
+  expect(() => c.store.receive('invalid',legacy)).toThrow();
+});
+
+test("an upgraded sender repairs sessions past the scan cursor without forwarding an old NULL tombstone", () => {
+  const a = node("old"), b = node("receiver");
+  const sender = a.bridge.peers!, receiver = b.bridge.peers!;
+  const first = sender.page("b", receiver.position("a", sender.stream));
+  receiver.receive("a", first);
+  a.db.exec(`DROP TRIGGER peer_sessions_require_id;
+    INSERT INTO sessions(agent,started_at,total_tokens) VALUES('legacy','day',123);
+    INSERT INTO peer_state(entity,k,version) VALUES('sessions','[null]','{"seen":{},"fields":{},"deleted":true}');`);
+  const upgraded = new PeerStore(a.db, "a");
+  const next = upgraded.page("b", receiver.position("a", upgraded.stream));
+  expect(next.entries).toHaveLength(1);
+  expect(next.entries[0].key[0]).toMatch(/^legacy-null-/);
+  receiver.receive("a", next);
+  expect(b.db.query("SELECT total_tokens FROM sessions WHERE agent='legacy'").get()).toEqual({total_tokens:123});
+  expect(upgraded.page("b", next.to).entries).toEqual([]);
+});
+
+test("invalid session IDs fail before archiving without dropping valid siblings", () => {
+  const { db } = node('valid');
+  const result = ingestService.ingestBatch(db, [null,undefined,'','  ','kept'].map(session_id => ({
+    type:'session.created' as const, session_id:session_id!, agent:'codebuddy', started_at:created_at, created_at,
+  })));
+  expect(result.errors.map(e => e.index)).toEqual([0,1,2,3]);
+  expect(result.ingested).toBe(1);
+  expect(db.query("SELECT count(*) n FROM ingest_events WHERE session_id IS NULL OR trim(session_id)=''").get()).toEqual({n:0});
+});
+
+test("packed peers store incoming snapshots in blocks and read back the original contents", async () => {
+  const a=node('a'), b=node('b');
+  packSnapshot(b.db);
+  const text=JSON.stringify([{result:'z'.repeat(12000)}]);
+  a.db.query('UPDATE messages SET tool_calls=? WHERE id=?').run(text,'a');
+  await link(a,b);
+  const row=b.db.query<{id:string;tool_calls:string|null},[]>("select id,tool_calls from messages where id='a'").get()!;
+  expect(row.tool_calls).toBeNull();
+  expect(hydrateMessageTools(b.db,[row])[0].tool_calls).toBe(text);
+  const event = b.db.query<{id:number;event_json:string},[]>(
+    "SELECT id,event_json FROM ingest_events WHERE event_json LIKE '%_runmark_event_block%' LIMIT 1"
+  ).get()!;
+  expect(event).toBeTruthy();
+  expect(JSON.parse(hydratePayloads(b.db, 'ingest_events', event).event_json).type).toBe('turn.completed');
+});
 test("old paired databases only skip a shared history at matching cursors", () => {
   const a = new Database(":memory:"),
     b = new Database(":memory:");
