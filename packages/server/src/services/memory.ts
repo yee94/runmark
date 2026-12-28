@@ -83,8 +83,7 @@ export class MemoryService {
     const result: Array<{ id: string; context: MemoryContext; active_count: number }> = [];
     for (const scope of this.scopes().items) {
       if (scope.active_count < minActive) continue;
-      const snapshot = this.db.query("SELECT basis_version FROM memory_index_snapshots WHERE namespace_id=? ORDER BY sequence DESC LIMIT 1").get(scope.id) as { basis_version: string } | null;
-      if (!snapshot || snapshot.basis_version !== this.recordVersion([scope.id])) {
+      if (!this.currentIndex(scope.id)) {
         result.push({ id: scope.id, context: scope.context, active_count: scope.active_count });
       }
     }
@@ -289,10 +288,18 @@ export class MemoryService {
     return hash(JSON.stringify(rows));
   }
 
+  // 本机自增序号只代表到达顺序。只选当前事实版本的完整整理结果，同一时刻按任务 ID 决胜。
+  private currentIndex(namespace: string, basis = this.recordVersion([namespace])) {
+    return this.db.query<{ entries_json: string; created_at: string }, [string, string]>(`
+      SELECT entries_json,created_at FROM memory_index_snapshots WHERE namespace_id=? AND basis_version=?
+      ORDER BY created_at DESC,job_id DESC,entries_json DESC LIMIT 1`).get(namespace, basis);
+  }
+
   indexState(context: MemoryContext) {
     const versions = this.namespaces(context).map(namespace => ({
       namespace: namespace.id,
-      sequence: (this.db.query("SELECT sequence FROM memory_index_snapshots WHERE namespace_id=? ORDER BY sequence DESC LIMIT 1").get(namespace.id) as { sequence: number } | null)?.sequence ?? 0,
+      snapshot: this.db.query(`SELECT created_at,job_id,basis_version,entries_json FROM memory_index_snapshots WHERE namespace_id=?
+        ORDER BY created_at DESC,job_id DESC,basis_version DESC,entries_json DESC LIMIT 1`).get(namespace.id),
     }));
     return { consolidation_version: hash(JSON.stringify(versions)) };
   }
@@ -317,10 +324,11 @@ export class MemoryService {
       });
       const encoded = JSON.stringify(normalized);
       if (encoded.length > 24_500) return fail(400, "Index exceeds character budget");
-      const previous = this.db.query("SELECT basis_version,entries_json FROM memory_index_snapshots WHERE namespace_id=? ORDER BY sequence DESC LIMIT 1").get(namespace.id) as { basis_version: string; entries_json: string } | null;
-      if (previous?.basis_version === expectedVersion && previous.entries_json === encoded) return { success: true, changed: false };
+      const previous = this.currentIndex(namespace.id, expectedVersion);
+      if (previous?.entries_json === encoded) return { success: true, changed: false };
+      const timestamp = Math.max(Date.now(), previous ? Date.parse(previous.created_at) + 1 : 0);
       this.db.query("INSERT INTO memory_index_snapshots(namespace_id,basis_version,entries_json,job_id,created_at) VALUES (?,?,?,?,?)")
-        .run(namespace.id, expectedVersion, encoded, jobId, new Date().toISOString());
+        .run(namespace.id, expectedVersion, encoded, jobId, new Date(timestamp).toISOString());
       return { success: true, changed: true };
     })();
   }
@@ -330,8 +338,8 @@ export class MemoryService {
     for (const namespace of this.namespaces(context).sort((a, b) => priority(b) - priority(a))) {
       const scoped = { ...context, ...namespace.context, scope: namespace.scope, agent_key: namespace.agent_key, view: "scoped" as const };
       const items = this.catalog(scoped).items;
-      const snapshot = this.db.query("SELECT basis_version,entries_json FROM memory_index_snapshots WHERE namespace_id=? ORDER BY sequence DESC LIMIT 1").get(namespace.id) as { basis_version: string; entries_json: string } | null;
-      if (snapshot && snapshot.basis_version === this.version(scoped)) {
+      const snapshot = this.currentIndex(namespace.id);
+      if (snapshot) {
         const byId = new Map(items.map(item => [item.id, item]));
         for (const entry of JSON.parse(snapshot.entries_json) as MemoryIndexEntry[]) entries.push({ ...entry, item: byId.get(entry.id)!, curated: true });
       } else {
@@ -500,8 +508,8 @@ export class MemoryService {
         return { ...rest, assessment: assessment_json ? JSON.parse(assessment_json) : null };
       });
     const markdown = `---\nname: ${JSON.stringify(row.name)}\ndescription: ${JSON.stringify(row.description)}\nmetadata:\n  node_type: memory\n  type: ${row.type}\n  scope: ${row.scope}\n  agent_key: ${JSON.stringify(row.agent_key)}\n  originSessionId: ${JSON.stringify(row.origin_session_id)}\n---\n\n${row.body}`;
-    const snapshot = includeRelated ? this.db.query("SELECT basis_version,entries_json FROM memory_index_snapshots WHERE namespace_id=? ORDER BY sequence DESC LIMIT 1").get(row.project_id) as { basis_version: string; entries_json: string } | null : null;
-    const related = snapshot && snapshot.basis_version === this.recordVersion([row.project_id])
+    const snapshot = includeRelated ? this.currentIndex(row.project_id) : null;
+    const related = snapshot
       ? (JSON.parse(snapshot.entries_json) as MemoryIndexEntry[]).find(entry => entry.id === id)?.related_ids ?? [] : [];
     return { ...metadata(row), body: row.body, markdown, sources,
       ...(related.length ? { related_memories: related.map(id => this.read(context, id, false)) } : {}) };
@@ -629,10 +637,11 @@ export class MemoryService {
     return (this.db.query("SELECT cursor FROM memory_extraction_progress WHERE session_id = ?").get(sessionId) as { cursor: number } | null)?.cursor ?? 0;
   }
 
-  getExtractionMessages(sessionId: string, afterCursor: number) {
-    const rows = this.db.query(`SELECT a.sequence AS cursor, m.* FROM messages m
+  getExtractionMessages(sessionId: string, afterCursor: number, localOnly = false) {
+    const rows = this.db.query(`SELECT a.sequence AS cursor, m.* FROM ${localOnly ? 'local_agent_messages' : 'messages'} m
       JOIN memory_message_arrivals a ON a.message_id=m.id AND a.session_id=m.session_id
-      WHERE m.session_id = ? AND a.sequence > ? ORDER BY a.sequence`).all(sessionId, afterCursor) as Array<{ cursor: number; id: string; session_id: string; role: string; content: string | null; created_at: string; tool_calls: string | null }>;
+      WHERE m.session_id = ? AND a.sequence > ?
+      ORDER BY a.sequence`).all(sessionId, afterCursor) as Array<{ cursor: number; id: string; session_id: string; role: string; content: string | null; created_at: string; tool_calls: string | null }>;
     return hydrateMessageTools(this.db, rows);
   }
 

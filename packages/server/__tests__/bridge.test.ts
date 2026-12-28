@@ -275,6 +275,7 @@ test("offline edits survive restart and lost acknowledgements, merge by field an
   const resumed = new Bridge(copy, { directory, role: "replica" });
   resumed.wire.configure({ ...resumed.wire.pair, enabled: true });
   await resumed.wire.request({ kind: "push", stream: origin(db).stream, ...nextPush(copy) });
+  expect(db.query("SELECT id FROM local_agent_messages WHERE id IN ('online','offline')").all()).toEqual([{id:'online'}]);
   await resumed.sync();
   expect(resumed.status().pending).toBe(0);
   expect(primary.status().conflicts).toBe(2);

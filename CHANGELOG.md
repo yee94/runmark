@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## 1.0.3 (Server) - 2026-12-28
+
+**Upgrade manually.** Back up the database, monthly files and device state. Pause sync and upgrade all paired devices before resuming. [Upgrade guide](https://github.com/yee94/runmark/blob/server-v1.0.3/docs/deployment.md)
+
+- Scope automatic conversation jobs to messages collected by the local server. Manual summaries and backfill can still use synchronized history.
+- Sync memory consolidation snapshots and preserve explicit forget and restore decisions when offline edits arrive concurrently.
+- Use peer protocol 4 while retaining existing scan cursors.
+
 ## 1.0.2 (Server) - 2026-12-28
 
 **Upgrade manually.** Pause synchronization and writes, then back up the database, monthly files, and device state. [Upgrade guide](https://github.com/yee94/runmark/blob/server-v1.0.2/docs/deployment.md)

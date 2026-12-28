@@ -1892,7 +1892,8 @@ export class AgentRuntime {
     const board = new ProjectBoard(this.db);
     board.syncLegacyMatters();
     const sources = new MemoryService(this.db);
-    const requested = [...new Set(input.session_ids?.length ? input.session_ids : input.session_id ? [input.session_id] : board.pendingSessions())];
+    const localOnly = input.trigger === "chat_event";
+    const requested = [...new Set(input.session_ids?.length ? input.session_ids : input.session_id ? [input.session_id] : board.pendingSessions(40, localOnly))];
     const result = { input_tokens: 0, output_tokens: 0, total_tokens: 0 };
     const applied: { matter_id: string; stage: string }[] = [];
     const generatedBoards = new Set(board.generatedBoards(true).map((item) => item.project_id));
@@ -1900,7 +1901,7 @@ export class AgentRuntime {
       if (sources.sourceSessionRejection(sessionId)) continue;
       const project = board.sessionProject(sessionId);
       if (project === UNASSIGNED_PROJECT || !generatedBoards.has(project)) continue;
-      for (let unread = board.unread(sessionId); unread.length; unread = board.unread(sessionId)) {
+      for (let unread = board.unread(sessionId, 16, localOnly); unread.length; unread = board.unread(sessionId, 16, localOnly)) {
         const cursor = unread.at(-1)!.cursor;
         const messages = unread.map((message) => ({
           ...message,
@@ -2196,10 +2197,11 @@ export class AgentRuntime {
     return result;
   }
 
-  private getSessionContext(sessionId: string): any {
+  private getSessionContext(sessionId: string, localOnly = false): any {
     const session = this.db.query("SELECT * FROM sessions WHERE id = $id").get({ $id: sessionId }) as any;
     if (!session) throw new Error(`Session not found: ${sessionId}`);
-    const messages = this.db.query("SELECT role, content, model, provider, created_at FROM messages WHERE session_id = $id ORDER BY created_at ASC LIMIT 120").all({ $id: sessionId });
+    const messages = this.db.query(`SELECT role, content, model, provider, created_at FROM ${localOnly ? 'local_agent_messages' : 'messages'} m WHERE session_id = $id
+      ORDER BY created_at ASC LIMIT 120`).all({ $id: sessionId });
     const turns = this.db.query("SELECT model, provider, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, total_tokens, cost_usd, finish_reason, error, created_at FROM turns WHERE session_id = $id ORDER BY created_at ASC").all({ $id: sessionId });
     const tools = this.db.query("SELECT tool_name, output_title, file_path, additions, deletions, error, created_at FROM tool_calls WHERE session_id = $id ORDER BY created_at ASC LIMIT 80").all({ $id: sessionId });
     return { session, messages, turns, tools };
@@ -2339,6 +2341,7 @@ export class AgentRuntime {
 
   private async runMemoryExtraction(jobId: string, agent: AgentRow, provider: ProviderRow, model: ModelRow, input: AgentRunInput): Promise<any> {
     const memory = new MemoryService(this.db);
+    const localOnly = input.trigger === "chat_event";
     const sessionIds = normalizeStringList([...(input.session_ids ?? []), ...(input.session_id ? [input.session_id] : [])]);
     if (!sessionIds.length) throw new Error("session_id is required for Memory Extraction Agent");
     const allowedTools = readJson(agent.tools, DEFAULT_TOOLS.memory);
@@ -2349,14 +2352,14 @@ export class AgentRuntime {
       const rejection = memory.sourceSessionRejection(sessionId);
       if (rejection) {
         const cursor = memory.getExtractionCursor(sessionId);
-        const last = memory.getExtractionMessages(sessionId, cursor).at(-1);
+        const last = memory.getExtractionMessages(sessionId, cursor, localOnly).at(-1);
         if (last) memory.commitExtraction({ session_id: sessionId, expected_cursor: cursor, cursor: last.cursor, changes: [] });
         this.recordTool(jobId, "memory.extraction.skip", "ok", `${sessionId}: ${rejection}`);
         continue;
       }
       const context: MemoryContext = { session_id: sessionId, view: "effective" };
       let cursor = memory.getExtractionCursor(sessionId);
-      const pending = memory.getExtractionMessages(sessionId, cursor);
+      const pending = memory.getExtractionMessages(sessionId, cursor, localOnly);
       if (!pending.length) {
         this.recordTool(jobId, "memory.extraction.skip", "ok", `${sessionId}: no_new_content`);
         continue;
@@ -2381,7 +2384,7 @@ export class AgentRuntime {
           this.recordTool(jobId, "memory.extraction.skip", "ok", `${sessionId}: no_new_user_text`);
           continue;
         }
-        const adjacent = memory.getExtractionMessages(sessionId, 0)
+        const adjacent = memory.getExtractionMessages(sessionId, 0, localOnly)
           .map(message => ({ ...message, content: message.role === "user" ? memoryUserText(message.content) : message.content }))
           .filter(message => message.cursor <= cursor && ["user", "assistant"].includes(message.role) && message.content?.trim()).slice(-2);
         const sourceAgents = new Map(messages.filter(message => message.role === "user").map(message => {
@@ -2539,7 +2542,7 @@ export class AgentRuntime {
     const total = { input_tokens: 0, output_tokens: 0, total_tokens: 0, content: "" };
 
     for (const sessionId of sessionIds) {
-      const context = this.getSessionContext(sessionId);
+      const context = this.getSessionContext(sessionId, input.trigger === "chat_event");
       // OpenCode / Cursor subagent：挂在父会话下展示，不单独做会话总结
       if (this.isSubagentSession(context.session)) {
         skippedSubagent.push(sessionId);
@@ -2588,13 +2591,13 @@ export class AgentRuntime {
           if (!allowedTools.includes(name)) throw new Error(`Tool not allowed: ${name}`);
           if (name === "session.context.read") {
             const targetSessionId = String(args.session_id || sessionId);
-            const result = this.getSessionContext(targetSessionId);
+            const result = this.getSessionContext(targetSessionId, input.trigger === "chat_event");
             this.recordTool(jobId, name, "ok", `读取 ${targetSessionId} 的 messages、turns 与 tool calls`, { session_id: targetSessionId }, result);
             return result;
           }
           if (name === "turns.query") {
             const targetSessionId = String(args.session_id || sessionId);
-            const turns = this.getSessionContext(targetSessionId).turns;
+            const turns = this.getSessionContext(targetSessionId, input.trigger === "chat_event").turns;
             this.recordTool(jobId, name, "ok", `读取 ${turns.length} 个 LLM turn`, { session_id: targetSessionId }, turns);
             return turns;
           }
@@ -3286,7 +3289,7 @@ export class AgentRuntime {
         ? this.sessionsForMatter(input.matter_id)
         : this.selectRecentSessions();
     if (!sessions.length) throw new Error("No sessions available for matter archive");
-    const contexts = sessions.map((s) => this.getSessionContext(s.id));
+    const contexts = sessions.map((s) => this.getSessionContext(s.id, input.trigger === "chat_event"));
     const allDigests = contexts.map(buildMatterSessionDigest);
     const digests = allDigests.filter((digest) => !isRoutineContentDigest(digest));
     this.recordTool(jobId, "sessions.query", "ok", `选取 ${sessions.length} 个候选会话，过滤 ${allDigests.length - digests.length} 个定时内容产物会话`, { session_ids: sessions.map((s) => s.id) }, sessions);
@@ -3429,7 +3432,7 @@ export class AgentRuntime {
         if (name === "session.context.read") {
           const sessionId = String(args.session_id || "");
           if (!eligibleSessionIds.has(sessionId)) throw new Error(`session.context.read can only read planning candidates: ${[...eligibleSessionIds].join(", ")}`);
-          const result = this.getSessionContext(sessionId);
+          const result = this.getSessionContext(sessionId, input.trigger === "chat_event");
           this.recordTool(jobId, name, "ok", `规划阶段读取 ${sessionId} 上下文`, { session_id: sessionId }, result);
           return result;
         }
@@ -3602,14 +3605,14 @@ export class AgentRuntime {
           if (name === "sessions.query") {
             const requested = Array.isArray(args.session_ids) ? args.session_ids.map(String).filter((sessionId: string) => planSessionIds.has(sessionId)) : plan.session_ids;
             const rows = requested.length ? this.selectRecentSessions(requested) : planSessions;
-            const result = rows.map((row) => buildMatterSessionDigest(this.getSessionContext(row.id)));
+            const result = rows.map((row) => buildMatterSessionDigest(this.getSessionContext(row.id, input.trigger === "chat_event")));
             this.recordTool(jobId, name, "ok", `读取 ${rows.length} 个当前事项候选会话摘要`, { session_ids: requested }, result);
             return result;
           }
           if (name === "session.context.read") {
             const targetSessionId = String(args.session_id || "");
             if (!planSessionIds.has(targetSessionId)) throw new Error(`session.context.read can only read current planned matter sessions: ${plan.session_ids.join(", ")}`);
-            const result = this.getSessionContext(targetSessionId);
+            const result = this.getSessionContext(targetSessionId, input.trigger === "chat_event");
             this.recordTool(jobId, name, "ok", `读取 ${targetSessionId} 上下文`, { session_id: targetSessionId }, result);
             return result;
           }

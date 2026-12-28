@@ -21,6 +21,7 @@ import { createUpdateRoute } from "./routes/update";
 import { createPublicStatsRoute } from "./routes/public-stats";
 import { startCursorScheduler } from "./services/cursorScheduler";
 import { AgentThrottleScheduler } from "./services/agentScheduler";
+import { localAgentEvents } from "./db/peer-policy";
 import { getAgentRuntime, MATTER_WORKFLOW_AGENT_ID } from "./services/agents";
 import { ProjectBoard } from "./services/project-board";
 import { ProjectBoardPublications } from "./services/project-board-publications";
@@ -170,10 +171,9 @@ export function createApp(config?: ServerConfig, onReplicaReady?:()=>void) {
         .filter(Boolean),
     )];
     if (sessionIds.length) cursorService.scheduleSyncAfterIngest(sessionIds);
-    agentScheduler.scheduleAfterIngest(events);
+    if (cfg.agentAutoRunEnabled) agentScheduler.scheduleAfterIngest(localAgentEvents(db, events));
   };
 
-  if (bridge) bridge.onIngested = onIngested;
   const ingestRoute = createIngestRoute(db, getLogger(), onIngested);
   const otlpRoute = createOtlpRoute(db, getLogger(), onIngested);
   const authRoute = createAuthRoute(cfg, validKeys);

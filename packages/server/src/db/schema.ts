@@ -137,6 +137,17 @@ CREATE TABLE IF NOT EXISTS messages (
 CREATE INDEX IF NOT EXISTS idx_messages_session_id ON messages(session_id);
 CREATE INDEX IF NOT EXISTS idx_messages_session_created_at ON messages(session_id, created_at);
 
+-- 本机自动任务的排除项，不随会话转发。保留完整消息和到达序列供手动处理。
+CREATE TABLE IF NOT EXISTS synced_messages (message_id TEXT PRIMARY KEY) WITHOUT ROWID;
+CREATE VIEW IF NOT EXISTS local_agent_messages AS SELECT m.* FROM messages m
+  WHERE NOT EXISTS (SELECT 1 FROM synced_messages WHERE message_id=m.id);
+CREATE TRIGGER IF NOT EXISTS synced_messages_delete AFTER DELETE ON messages BEGIN
+  DELETE FROM synced_messages WHERE message_id=OLD.id;
+END;
+CREATE TRIGGER IF NOT EXISTS synced_messages_insert AFTER INSERT ON messages BEGIN
+  DELETE FROM synced_messages WHERE message_id=NEW.id;
+END;
+
 CREATE TABLE IF NOT EXISTS memory_message_arrivals (
   sequence INTEGER PRIMARY KEY AUTOINCREMENT,
   message_id TEXT NOT NULL UNIQUE,

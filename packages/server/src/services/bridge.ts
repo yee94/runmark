@@ -6,14 +6,13 @@ import { extractApiKey, isRequestAuthenticated } from "../auth";
 import { checkpoint, installConflicts, installLog, origin, readDelta } from "../db/bridge-log";
 import { installOutbox, nextPush, pending, receivePage, staged } from "../db/bridge-outbox";
 import { mergePush } from "./bridge-merge";
-import type { IngestEvent } from "@agent-tracker/shared";
 import { databasePath, digest } from "../db/payloads";
 import { BridgeWire, type Role } from "./bridge-wire";
 import { chunkSize, receiveSeed } from "./bridge-seed";
 import { Devices, joinPrimary, type Device } from "./bridge-devices";
 import { PeerStore } from "../db/peer-store";
 import { hostname } from "node:os";
-const peerFormat = 3;
+const peerFormat = 4;
 
 export type BridgeConfig = { directory: string; role: Role; startup?: boolean };
 type Dispatch = (path: string, init: RequestInit) => Response | Promise<Response>;
@@ -47,7 +46,6 @@ function allowed(path: string, method: string) {
 }
 
 export class Bridge {
-  onIngested?: (events: IngestEvent[]) => void;
   readonly wire: BridgeWire;
   readonly devices?: Devices;
   readonly peers?: PeerStore;
@@ -286,7 +284,7 @@ export class Bridge {
       Object.assign(device, device.meter.update(reply, request.offer, device.wire.transferred));
       return encode(reply);
     }
-    if (request.kind === "push") return encode(mergePush(this.db, device.peer, request, this.onIngested));
+    if (request.kind === "push") return encode(mergePush(this.db, device.peer, request));
     if (request.kind === "delta") {
       const delta = readDelta(this.db, request.stream, request.cursor);
       const committed = request.committed ?? request.cursor;

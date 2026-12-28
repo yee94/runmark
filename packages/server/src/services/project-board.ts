@@ -702,10 +702,10 @@ export class ProjectBoard {
     `).get(id, evidenceAt);
   }
 
-  unread(sessionId: string, limit = 16): Evidence[] {
+  unread(sessionId: string, limit = 16, localOnly = true): Evidence[] {
     return this.db.query<Evidence, [string, number]>(`
       SELECT m.id, m.session_id, m.role, m.content, m.created_at, a.sequence AS cursor
-      FROM memory_message_arrivals a JOIN messages m ON m.id = a.message_id
+      FROM memory_message_arrivals a JOIN ${localOnly ? 'local_agent_messages' : 'messages'} m ON m.id = a.message_id
       LEFT JOIN matter_workflow_scans w ON w.session_id = a.session_id
       WHERE a.session_id = ? AND a.sequence > COALESCE(w.last_sequence, 0)
         AND (w.session_id IS NOT NULL OR m.created_at >= STRFTIME('%Y-%m-%dT%H:%M:%fZ', 'now', '-1 day'))
@@ -721,11 +721,11 @@ export class ProjectBoard {
     `).run(sessionId, cursor);
   }
 
-  pendingSessions(limit = 40) {
+  pendingSessions(limit = 40, localOnly = true) {
     const generated = new Set(this.generatedBoards(true).map((b) => b.project_id));
     if (!generated.size) return [];
     return this.db.query<{ session_id: string }, [number]>(`
-      SELECT m.session_id FROM messages m JOIN sessions s ON s.id = m.session_id
+      SELECT m.session_id FROM ${localOnly ? 'local_agent_messages' : 'messages'} m JOIN sessions s ON s.id = m.session_id
       JOIN memory_message_arrivals a ON a.message_id = m.id LEFT JOIN matter_workflow_scans w ON w.session_id = m.session_id
       WHERE a.sequence > COALESCE(w.last_sequence, 0) AND m.role IN ('user', 'assistant')
         AND s.parent_session_id IS NULL AND s.repo_url IS NOT NULL AND s.agent NOT LIKE 'agent-%' AND s.agent != 'runmark'

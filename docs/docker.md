@@ -31,7 +31,7 @@ docker pull ghcr.io/yee94/runmark/runmark-server:latest
 把仓库改为 public，并在 **Packages → runmark-server → Package settings** 里把包可见性设为 public 后，可免登录拉取：
 
 ```bash
-docker pull ghcr.io/yee94/runmark/runmark-server:1.0.2
+docker pull ghcr.io/yee94/runmark/runmark-server:1.0.3
 ```
 
 ### 本地构建（调试）
@@ -89,7 +89,7 @@ docker run -d \
   -p 3456:3456 \
   -v runmark-data:/app/data \
   --env-file ./runmark.env \
-  ghcr.io/yee94/runmark/runmark-server:1.0.2
+  ghcr.io/yee94/runmark/runmark-server:1.0.3
 ```
 
 镜像会拒绝空 API Key 和开发默认值 `dev-key-change-me`。验证服务：
@@ -113,7 +113,7 @@ docker run -d \
   -p 3456:3456 \
   -v "$(pwd)/runmark-data:/app/data" \
   --env-file ./runmark.env \
-  ghcr.io/yee94/runmark/runmark-server:1.0.2
+  ghcr.io/yee94/runmark/runmark-server:1.0.3
 ```
 
 ## Docker Compose
@@ -121,7 +121,7 @@ docker run -d \
 ```yaml
 services:
   runmark:
-    image: ghcr.io/yee94/runmark/runmark-server:1.0.2
+    image: ghcr.io/yee94/runmark/runmark-server:1.0.3
     container_name: runmark
     restart: unless-stopped
     ports:
@@ -198,7 +198,7 @@ docker start runmark
 先停写并按上节备份数据卷和环境配置。确认备份可用后，手动切换到目标镜像，沿用原来的卷和挂载路径。
 
 ```bash
-docker pull ghcr.io/yee94/runmark/runmark-server:1.0.2
+docker pull ghcr.io/yee94/runmark/runmark-server:1.0.3
 docker stop runmark
 docker rm runmark
 docker run -d \
@@ -207,7 +207,7 @@ docker run -d \
   -p 3456:3456 \
   -v runmark-data:/app/data \
   --env-file ./runmark.env \
-  ghcr.io/yee94/runmark/runmark-server:1.0.2
+  ghcr.io/yee94/runmark/runmark-server:1.0.3
 ```
 
 Compose 部署更新镜像版本后执行：

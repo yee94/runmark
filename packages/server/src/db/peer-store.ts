@@ -16,31 +16,7 @@ import {
 } from "./peer-merge";
 
 // 本机流水号、提取进度、模型配置和发布授权均不跨设备。顺序保证历史扫描先发父表。
-const tables = [
-  "sessions",
-  "messages",
-  "turns",
-  "tool_calls",
-  "native_sessions",
-  "otlp_projections",
-  "ingest_events",
-  "matter_archives",
-  "matter_sessions",
-  "matter_workflow",
-  "matter_workflow_events",
-  "memories",
-  "memory_sources",
-  "memory_operations",
-  "memory_recall_stats",
-  "session_summaries",
-  "project_boards",
-  "bridge_conflicts",
-];
-const logical: Record<string, string[]> = {
-  tool_calls: ["session_id", "call_id"],
-  ingest_events: ["source", "event_key", "event_hash"],
-  matter_workflow_events: ["matter_id", "revision"],
-};
+import { historyTables as tables, policies } from "./peer-policy";
 const totals = ["request_count", "total_input_tokens", "total_output_tokens", "total_tokens", "total_cost_usd"];
 type Schema = { pk: string[]; columns: string[]; where: string; refs: { table: string; from: string }[] };
 type Position = { stream: string; table: number; after: number };
@@ -114,11 +90,26 @@ export class PeerStore {
         CREATE TABLE IF NOT EXISTS peer_dirty(entity TEXT,k TEXT,fields TEXT,previous INTEGER,current INTEGER);
         CREATE TABLE IF NOT EXISTS peer_state(seq INTEGER PRIMARY KEY AUTOINCREMENT,entity TEXT,k TEXT,version TEXT NOT NULL,via TEXT,UNIQUE(entity,k));
         CREATE TABLE IF NOT EXISTS peer_progress(peer TEXT PRIMARY KEY,stream TEXT NOT NULL,part INTEGER NOT NULL,pos INTEGER NOT NULL);`);
-        for (const t of tables) this.install(t);
+        for (const t of Object.keys(policies)) this.install(t);
         this.repairSessionIds();
+        this.restoreMessageOrigins();
         return (db.query("SELECT stream FROM peer_local").get() as { stream: string }).stream;
       })
       .immediate();
+  }
+  // 仅升级时回填一次。via 会随转发和版本合并变化，不能用作日常调度依据。
+  private restoreMessageOrigins() {
+    const has = (name: string) => this.db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name);
+    if (this.db.query("SELECT 1 FROM schema_migrations WHERE name='peer_message_origins'").get()) return;
+    this.db.exec(`INSERT OR IGNORE INTO synced_messages(message_id)
+      SELECT m.id FROM peer_state p JOIN messages m ON m.id=json_extract(p.k,'$[0]')
+      WHERE p.entity='messages' AND p.via IS NOT NULL`);
+    // 旧版接收端的公共快照早于逐条版本记录。保留有本地修改记录的消息。
+    if (has("bridge_checkpoint")) this.db.exec(`INSERT OR IGNORE INTO synced_messages(message_id)
+      SELECT m.id FROM messages m WHERE m.id IS NOT NULL AND NOT EXISTS (
+        SELECT 1 FROM peer_state p WHERE p.entity='messages' AND p.k=json_array(m.id)
+      ) AND json_array(m.id) NOT IN (SELECT k FROM peer_dirty WHERE entity='messages' AND k IS NOT NULL)`);
+    this.db.exec("INSERT INTO schema_migrations(name) VALUES('peer_message_origins')");
   }
   private repairSessionIds() {
     const rows = this.db.query<Row, []>("SELECT rowid AS _pos,* FROM sessions WHERE id IS NULL ORDER BY rowid").all();
@@ -142,28 +133,27 @@ export class PeerStore {
         BEGIN SELECT RAISE(ABORT,'session id required'); END;`);
   }
   private install(t: string) {
-    const info = keys(this.db, t),
-      pk = logical[t] ?? info.pk;
-    const columns = info.columns.filter(
-      (c) =>
-        !(logical[t] && t !== "tool_calls" && c === "id") &&
-        !(t === "session_summaries" && c === "job_id") &&
-        !(t === "memories" && c === "forgotten_sequence")
-    );
+    const info = keys(this.db, t), policy = policies[t], pk = policy.key ?? info.pk;
+    const columns = info.columns.filter(c => !policy.local?.includes(c));
+    if (!pk.length || pk.some(c => !columns.includes(c)) || (policy.counter && !columns.includes(policy.counter)))
+      throw Error(`同步表配置与列定义不一致：${t}`);
     const where = pk
       .map((k) => (k === "event_hash" ? "COALESCE(event_hash,event_json) IS ?" : `"${k}" IS ?`))
       .join(" AND ");
     const refs = this.db
       .query<{ table: string; from: string }, []>(`PRAGMA foreign_key_list(${t})`)
       .all()
-      .filter((r) => tables.includes(r.table));
+      .filter((r) => Object.hasOwn(policies, r.table));
     this.schema.set(t, { pk, columns, where, refs });
     const key = (side: string) =>
       `json_array(${pk.map((k) =>
         k === "event_hash" ? `COALESCE(${side}.event_hash,${side}.event_json)` : `${side}."${k}"`
       )})`;
-    const count =
-      t === "memory_recall_stats" ? "recall_count" : t === "memories" || t === "matter_workflow" ? "revision" : null;
+    const count = policy.counter;
+    if (policy.incremental && !this.db.query("SELECT 1 FROM schema_migrations WHERE name=?").get(`peer_seed_${t}`)) {
+      this.db.exec(`INSERT INTO peer_dirty SELECT '${t}',${key('src')},'*',0,${count ?? 0} FROM ${t} src`);
+      this.db.query("INSERT INTO schema_migrations(name) VALUES(?)").run(`peer_seed_${t}`);
+    }
     const changed = columns.map((c) => `CASE WHEN OLD."${c}" IS NOT NEW."${c}" THEN '${c},' ELSE '' END`).join("||");
     const enabled = "(SELECT applying FROM peer_local)=0";
     this.db.exec(`CREATE TRIGGER IF NOT EXISTS peer_${t}_i AFTER INSERT ON ${t} WHEN ${enabled} BEGIN
@@ -414,7 +404,10 @@ export class PeerStore {
     if (!equal(before.row)) {
       if (table === "sessions" && merged.row) sessions.set(String(key[0]), merged.row);
       if (!merged.row) this.db.query(`DELETE FROM ${table} WHERE ${schema.where}`).run(...key);
-      else this.write(table, schema, merged.row, key, !!before.row);
+      else {
+        this.write(table, schema, merged.row, key, !!before.row);
+        policies[table].received?.(this.db, merged.row, before.row);
+      }
     }
     const renamed = table === "memories" && merged.row?.name !== originalName;
     if (renamed) editVersion(merged.version, this.node, table, "name", 0, 0);
@@ -451,12 +444,6 @@ export class PeerStore {
         .query(`INSERT INTO ${table} (${names.map((c) => `"${c}"`)}) VALUES(${names.map(() => "?")})`)
         .run(...names.map((c) => data[c]));
     }
-    if (table === "memories")
-      this.db
-        .query(
-          `UPDATE memories SET forgotten_sequence=CASE WHEN status='forgotten' THEN COALESCE((SELECT MAX(sequence) FROM memory_message_arrivals),0) ELSE forgotten_sequence END WHERE id=?`
-        )
-        .run(row.id);
     if (isPayload(table)) {
       const local = this.db
         .query<{ id: string | number }, Value[]>(`SELECT id FROM ${table} WHERE ${where}`)

@@ -1,6 +1,6 @@
 import type { Database } from "bun:sqlite";
-import type { IngestEvent } from "@agent-tracker/shared";
 import { origin } from "../db/bridge-log";
+import { policies } from "../db/peer-policy";
 import { MemoryService, MemoryError } from "./memory";
 import { ProjectBoard, isWorkflowStage } from "./project-board";
 import { ingestService } from "./ingest";
@@ -20,13 +20,12 @@ function mergeFields(base: any, current: any, input: any, fields: string[]) {
   return { patch, alternative };
 }
 
-export function mergePush(db: Database, peer: string, request: any, onIngested?: (events: IngestEvent[]) => void) {
+export function mergePush(db: Database, peer: string, request: any) {
   if (request.stream !== origin(db).stream || !uuid.test(request.id) || typeof request.command !== "string")
     throw Error("Invalid push");
   const key = digest(peer + ":" + request.id),
     hash = digest(request.command);
   const op = JSON.parse(request.command);
-  let notify: IngestEvent[] = [];
   const head = db
     .transaction(() => {
       const seen = db
@@ -58,7 +57,9 @@ export function mergePush(db: Database, peer: string, request: any, onIngested?:
         }
         const result = ingestService.ingestBatch(db, op.events, op.source);
         if (result.errors.length) throw new Error("对话合并失败，已保留本机变更");
-        if (!op.skipAgents) notify = result.appliedEvents;
+        for (const event of result.appliedEvents) {
+          if (event.type === 'message') policies.messages.received?.(db, { id: event.message_id }, null);
+        }
       } else if (op.kind === "recall" && Array.isArray(op.ids)) {
         const at =
           typeof op.at === "string" && Number.isFinite(Date.parse(op.at)) && Date.parse(op.at) <= Date.now()
@@ -147,6 +148,5 @@ export function mergePush(db: Database, peer: string, request: any, onIngested?:
       return head;
     })
     .immediate();
-  if (notify.length) onIngested?.(notify);
   return { head };
 }

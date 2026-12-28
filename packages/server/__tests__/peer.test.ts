@@ -8,6 +8,10 @@ import { SCHEMA_SQL } from "../src/db/schema";
 import { initializePayloadStorage, hydrateTools, hydratePayloads } from "../src/db/payloads";
 import { Bridge } from "../src/services/bridge";
 import { HistoryMeter } from "../src/services/bridge-devices";
+import { MemoryService } from "../src/services/memory";
+import { localAgentEvents } from "../src/db/peer-policy";
+import { AgentRuntime } from "../src/services/agents";
+import { loadConfig } from "../src/config";
 import { ingestService } from "../src/services/ingest";
 import { ProjectBoard } from "../src/services/project-board";
 import { adoptCommonHistory, PeerStore } from "../src/db/peer-store";
@@ -235,6 +239,142 @@ async function link(a: Site, b: Site) {
 async function settle(...sites: Site[]) {
   for (let i = 0; i < 4; i++) for (const s of sites) await s.sync();
 }
+
+test("history, live messages and restart stay out of automatic jobs while local follow-ups and manual reads work", async () => {
+  const a = node('a'), b = node('b'), c = node('c');
+  const now = new Date().toISOString();
+  a.db.query("INSERT INTO sessions(id,agent,repo_url,started_at) VALUES('mixed','opencode','https://git.test/sync',?)").run(now);
+  const board = new ProjectBoard(a.db);
+  board.generateBoard({id:board.sessionProject('mixed'), name:'sync', repo:'https://git.test/sync', aliases:[]});
+  const message = (id: string) => ({type:'message' as const, session_id:'mixed', role:'user' as const, message_id:id, content:id, created_at:now});
+  const write = (s: Site, id: string) => expect(ingestService.ingestBatch(s.db,[message(id)]).errors).toEqual([]);
+  write(a,'history');
+  await link(a,b);
+  await link(b,c);
+  write(a,'live');
+  await settle(b,c);
+  expect(board.pendingSessions()).toEqual(['mixed']);
+  for (const s of [b,c]) {
+    const remote = new ProjectBoard(s.db);
+    expect(remote.pendingSessions()).toEqual([]);
+    expect(remote.unread('mixed')).toEqual([]);
+    expect(remote.pendingSessions(40,false)).toEqual(['mixed']);
+    expect(localAgentEvents(s.db,[message('live'),{type:'session.updated',session_id:'mixed',agent:'opencode'}])).toEqual([]);
+  }
+  b.db.exec("DELETE FROM schema_migrations WHERE name='peer_message_origins';DELETE FROM synced_messages");
+  new PeerStore(b.db,'upgraded');
+  expect(new ProjectBoard(b.db).pendingSessions()).toEqual([]);
+  write(b,'local');
+  write(a,'late');
+  await settle(b,c);
+  expect(new ProjectBoard(b.db).unread('mixed').map(m=>m.id)).toEqual(['local']);
+  expect(new ProjectBoard(c.db).pendingSessions()).toEqual([]);
+  const memory = new MemoryService(b.db);
+  expect(memory.getExtractionMessages('mixed',0,true).map(m=>m.id)).toEqual(['local']);
+  expect(memory.getExtractionMessages('mixed',0)).toHaveLength(4);
+  expect(localAgentEvents(b.db,[message('local'), message('late')])).toEqual([message('local')]);
+  const runtime = new AgentRuntime(b.db, loadConfig());
+  const auto = runtime['getSessionContext']('mixed',true);
+  expect(auto.messages.map((m: { content: string })=>m.content)).toEqual(['local']);
+  expect(runtime['getSessionContext']('mixed').messages).toHaveLength(4);
+});
+
+test('two offline forget requests require a restore that sees both', async () => {
+  const a = node('a'), b = node('b'), c = node('c');
+  a.db.exec("UPDATE sessions SET agent='opencode',repo_url='https://git.test/offline' WHERE id='shared'");
+  const ctx = {session_id:'shared'}, source = {...ctx,message_id:'a',explicit:true};
+  const ma = new MemoryService(a.db), mb = new MemoryService(b.db);
+  const {id} = ma.create(ctx,{source,name:'rule',type:'user',description:'rule',body:'old',operation_id:'new'});
+  await link(a,b);
+  await link(b,c);
+  ma.forget(ctx,id,{source,expected_revision:1,operation_id:'del-a'});
+  mb.forget(ctx,id,{source,expected_revision:1,operation_id:'del-b'});
+  a.write('restore-a');
+  ma.update(ctx,id,{source:{...source,message_id:'restore-a'},restore:true,body:'premature',description:'rule',expected_revision:2,operation_id:'restore-a'});
+  await settle(c,b);
+  for (const s of [a,b,c]) expect(()=>new MemoryService(s.db).read(ctx,id)).toThrow('forgotten');
+  b.write('confirmed');
+  mb.update(ctx,id,{source:{...source,message_id:'confirmed'},restore:true,body:'confirmed',description:'rule',expected_revision:4,operation_id:'confirmed'});
+  await settle(b,c);
+  for (const s of [a,b,c]) expect(new MemoryService(s.db).read(ctx,id).body).toBe('confirmed');
+});
+
+test("upgrade backfills older groups and imported baseline messages without replaying an entire database", () => {
+  const a = node('origin'), b = node('copy');
+  const sender = a.bridge.peers!, receiver = b.bridge.peers!;
+  const page = sender.page('b',receiver.position('a',sender.stream));
+  receiver.receive('a',page);
+  a.db.exec(`DROP TRIGGER peer_memory_index_snapshots_i;
+    DELETE FROM schema_migrations WHERE name='peer_seed_memory_index_snapshots';
+    INSERT INTO memory_index_snapshots(namespace_id,basis_version,entries_json,job_id,created_at)
+    VALUES('old','v','[]','old-job','2026-01-01')`);
+  const upgraded = new PeerStore(a.db,'a');
+  const delta = upgraded.page('b',page.to);
+  expect(delta.entries.map(e=>e.table)).toEqual(['memory_index_snapshots']);
+  receiver.receive('a',delta);
+  expect(b.db.query('SELECT job_id FROM memory_index_snapshots').get()).toEqual({job_id:'old-job'});
+  expect(new PeerStore(a.db,'a').page('b',delta.to).entries).toEqual([]);
+  initCheckpoint(b.db,'legacy',99);
+  b.db.exec(`DELETE FROM schema_migrations WHERE name='peer_message_origins';
+    DELETE FROM synced_messages;DELETE FROM peer_state WHERE entity='messages';`);
+  b.write('locally-written');
+  new PeerStore(b.db,'b');
+  expect(b.db.query('SELECT id FROM local_agent_messages').all()).toEqual([{id:'locally-written'}]);
+});
+
+test("consolidated memory groups converge across independent sequence numbers, late edits cannot undo forget or restore", async () => {
+  const a = node('a'), b = node('b'), c = node('c');
+  a.db.exec("UPDATE sessions SET agent='opencode',repo_url='https://git.test/group' WHERE id='shared'");
+  const ctx = {session_id:'shared'};
+  const source = {...ctx,message_id:'a',explicit:true};
+  const memory = new MemoryService(a.db);
+  const create = (name:string) => memory.create(ctx,{operation_id:name,source,name,type:'user',description:name,body:name});
+  const first = create('first'), second = create('second');
+  await link(a,b);
+  await link(b,c);
+  c.db.exec("INSERT INTO sqlite_sequence(name,seq) VALUES('memory_index_snapshots',850)");
+  const group = [{id:first.id,description:'group',related_ids:[second.id]}];
+  memory.consolidateIndex(ctx,memory.version(ctx),group,'index-a');
+  await settle(b,c);
+  for (const site of [a,b,c]) {
+    const m = new MemoryService(site.db);
+    expect(m.read(ctx,first.id).related_memories?.[0].body).toBe('second');
+    expect(m.index(ctx).version).toBe(memory.index(ctx).version);
+  }
+  const offline = new MemoryService(c.db);
+  offline.consolidateIndex(ctx,offline.version(ctx),[{...group[0],description:'offline group'}],'index-c');
+  memory.consolidateIndex(ctx,memory.version(ctx),[{...group[0],description:'online group'}],'index-a2');
+  await settle(c,b);
+  for (const site of [a,b,c]) {
+    expect(new MemoryService(site.db).index(ctx).markdown).toBe(memory.index(ctx).markdown);
+    expect(site.db.query('select count(*) n from memory_index_snapshots').get()).toEqual({n:3});
+  }
+  memory.forget(ctx,second.id,{source,expected_revision:1,operation_id:'forget'});
+  await b.sync();
+  expect(new MemoryService(b.db).read(ctx,first.id).related_memories).toBeUndefined();
+  expect(()=>new MemoryService(b.db).read(ctx,second.id)).toThrow('forgotten');
+  for(let i=1;i<=6;i++) offline.update(ctx,second.id,{source,body:`stale-${i}`,operation_id:`edit-${i}`,expected_revision:i});
+  a.write('restore');
+  memory.update(ctx,second.id,{source:{...source,message_id:'restore'},restore:true,expected_revision:2,
+    operation_id:'restore',body:'explicit restore',description:'restored'});
+  await settle(b,c);
+  await link(a,c);
+  await settle(c,b);
+  for (const site of [a,b,c]) {
+    const m = new MemoryService(site.db);
+    expect(m.read(ctx,second.id).body).toBe('explicit restore');
+    expect(m.read(ctx,second.id).revision).toBe(9);
+    expect(m.read(ctx,first.id).related_memories).toBeUndefined();
+    expect(m.index(ctx).markdown).not.toContain('offline group');
+  }
+  a.write('forget-again');
+  memory.forget(ctx,second.id,{source:{...source,message_id:'forget-again'},expected_revision:9,operation_id:'forget-again'});
+  await settle(c,b);
+  for (const s of [a,b,c]) {
+    expect(s.db.query("SELECT status,body,description FROM memories WHERE id=?").get(second.id)).toEqual({status:'forgotten',body:'',description:''});
+    expect(s.db.query("SELECT 1 FROM bridge_conflicts WHERE entity='memory' AND record_id=?").get(second.id)).toBeNull();
+  }
+},30000);
 
 test("client-reported session totals keep the unitemized balance across peers and replay", async () => {
   const a = node("a"),

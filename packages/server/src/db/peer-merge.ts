@@ -1,10 +1,11 @@
 import { digest } from "./payloads";
+import { policies } from "./peer-policy";
 
 export type Value = string | number | null;
 export type Row = Record<string, Value>;
 type Dot = [number, string];
 type Vector = Record<string, number>;
-export type Version = { seen: Vector; fields: Record<string, Dot>; counts?: Vector; deleted?: boolean };
+export type Version = { seen: Vector; fields: Record<string, Dot>; counts?: Vector; deleted?: boolean; forgotten?: Vector };
 export type Entry = { table: string; key: Value[]; row: Row | null; version: Version };
 export const emptyVersion = (): Version => ({ seen: {}, fields: {} });
 const zero: Dot = [0, ""];
@@ -21,13 +22,6 @@ function compare(a: Dot, b: Dot) {
 function latest(v: Version) {
   return Object.values(v.fields).reduce((a, b) => (compare(a, b) > 0 ? a : b), zero);
 }
-function counter(table: string) {
-  return table === "memory_recall_stats"
-    ? "recall_count"
-    : table === "memories" || table === "matter_workflow"
-    ? "revision"
-    : null;
-}
 
 // 每条记录单独维护因果历史。经过任意多跳也保留原作者，转发不会再产生一次本地编辑。
 export function editVersion(
@@ -40,11 +34,12 @@ export function editVersion(
 ) {
   const n = Math.max(0, ...Object.values(v.seen)) + 1;
   v.seen[node] = n;
+  if (table === 'memories' && fields.split(',').includes('status')) delete v.forgotten;
   if (fields === "-" || fields === "*") {
     v.fields = { "*": [n, node] };
     v.deleted = fields === "-";
   } else for (const k of fields.split(",").filter(Boolean)) v.fields[k] = [n, node];
-  if (counter(table)) {
+  if (policies[table].counter) {
     if (fields === "*") v.counts = table === "memory_recall_stats" ? { [node]: current } : { base: current };
     else if (fields !== "-" && current !== previous) {
       v.counts ??= { base: previous };
@@ -73,28 +68,35 @@ export function joinRows(a: Entry, b: Entry, conflict: (loser: Row) => void): En
     return take(observed(live.version, latest(dead.version)) ? live : dead);
   }
   const { table, key } = a;
-  if (table === "memories" && a.row.status !== b.row.status) {
-    const dead = a.row.status === "forgotten" ? a : b,
-      live = a.row.status === "forgotten" ? b : a;
-    return take(
-      observed(live.version, field(dead.version, "status")) &&
-        field(live.version, "status")[0] > field(dead.version, "status")[0]
-        ? live
-        : dead
-    );
-  }
   const version: Version = { seen, fields: {} };
+  if (table === "memories") {
+    // 即使遗忘覆盖了并发正文，仍须消耗这些修订号，避免后续恢复撞上已同步的来源主键。
+    const takeMemory = (winner: Entry): Entry => {
+      const counts = union(x.counts ?? { base: Number(a.row!.revision) }, y.counts ?? { base: Number(b.row!.revision) });
+      const revision = Object.values(counts).reduce((n, v) => n + v, 0);
+      return { ...winner, version: { ...winner.version, seen, counts }, row: { ...winner.row!, revision } };
+    };
+    // 并发遗忘需要全部被恢复方看见。旧副本即使连续多次编辑，也不能跨越显式恢复边界。
+    const removals = (v: Version) => {
+      const [n, node] = field(v, 'status');
+      return union(v.forgotten ?? {}, { [node]: n });
+    };
+    const forgottenA = a.row.status === 'forgotten', forgottenB = b.row.status === 'forgotten';
+    if (forgottenA && forgottenB) version.forgotten = union(removals(x), removals(y));
+    else if (forgottenA || forgottenB) {
+      const dead = forgottenA ? a : b, live = forgottenA ? b : a;
+      const restored = live.row!.forgotten_at != null && Object.entries(removals(dead.version)).every(([node, n]) =>
+        observed(live.version, [n, node]) && field(live.version, 'status')[0] > n);
+      return takeMemory(restored ? live : dead);
+    } else if (a.row.forgotten_at || b.row.forgotten_at) {
+      if (!a.row.forgotten_at || !b.row.forgotten_at) return takeMemory(a.row.forgotten_at ? a : b);
+      const order = compare(field(x, 'status'), field(y, 'status'));
+      if (order) return takeMemory(order > 0 ? a : b);
+    }
+  }
   const row: Row = {},
     loser: Row = {};
-  const count = counter(table);
-  const atomic = [
-    "turns",
-    "memory_sources",
-    "matter_workflow_events",
-    "memory_operations",
-    "ingest_events",
-    "tool_calls",
-  ].includes(table);
+  const { counter: count, atomic, conflicts } = policies[table];
   let useB = false;
   if (atomic) {
     const left = latest(x),
@@ -116,14 +118,7 @@ export function joinRows(a: Entry, b: Entry, conflict: (loser: Row) => void): En
     if (dot[0]) version.fields[k] = dot;
     if (
       av !== bv &&
-      [
-        "memories",
-        "matter_archives",
-        "matter_workflow",
-        "messages",
-        "memory_sources",
-        "matter_workflow_events",
-      ].includes(table) &&
+      conflicts &&
       !["updated_at", "changed_at", "created_at", "revision", "forgotten_sequence"].includes(k) &&
       ((!observed(x, bd) && !observed(y, ad)) || (!ad[0] && !bd[0]))
     )
@@ -143,6 +138,7 @@ export function sameVersion(a: Version, b: Version) {
   return (
     !!a.deleted === !!b.deleted &&
     equal(a.seen, b.seen) &&
+    equal(a.forgotten ?? {}, b.forgotten ?? {}) &&
     equal(a.counts ?? {}, b.counts ?? {}) &&
     [...Object.keys(a.fields), ...Object.keys(b.fields)]
       .filter((k) => k !== "*")

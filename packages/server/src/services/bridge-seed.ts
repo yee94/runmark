@@ -55,6 +55,7 @@ export function prepareSeed(path: string, root: string) {
     let months: string[];
     try {
       db.exec("PRAGMA secure_delete=ON");
+      db.exec("DELETE FROM schema_migrations WHERE name='peer_message_origins'");
       removeLog(db);
       db.exec(`DROP TABLE IF EXISTS bridge_seen; DROP TABLE IF EXISTS bridge_receipts; DELETE FROM cursor_cookies; DELETE FROM cursor_sync_jobs; DELETE FROM cursor_usage_events;
         DELETE FROM cursor_enrich_queue; DELETE FROM project_board_publications; DELETE FROM project_board_publication_targets;
