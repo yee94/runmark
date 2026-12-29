@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## 1.0.4 (Server) - 2026-12-29
+
+**Security update.** Follow the [manual upgrade guide](https://github.com/yee94/runmark/blob/server-v1.0.4/docs/deployment.md).
+
+- Restrict Help Center setup credentials to administrators and prevent caching of the response.
+- If your previous deployment was accessible to untrusted users, rotate the primary API key after upgrading and update your clients.
+
 ## 1.0.3 (Server) - 2026-12-28
 
 **Upgrade manually.** Back up the database, monthly files and device state. Pause sync and upgrade all paired devices before resuming. [Upgrade guide](https://github.com/yee94/runmark/blob/server-v1.0.3/docs/deployment.md)

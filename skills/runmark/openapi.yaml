@@ -950,8 +950,12 @@ paths:
     get:
       tags: [help]
       summary: 帮助中心上下文（当前 endpoint 与 API Key）
+      description: 仅接受主 API Key 或对应的登录会话，公开看板也需鉴权。
       responses:
+        "401":
+          description: 缺少有效的管理员凭据
         "200":
+          description: 当前服务的接入信息，禁止缓存
           content:
             application/json:
               schema:

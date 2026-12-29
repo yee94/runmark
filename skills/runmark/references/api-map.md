@@ -27,7 +27,7 @@
 | 定价与历史重算 | GET/PUT `/v1/pricing`、POST `/v1/pricing/reprice` |
 | 版本检查 | GET `/v1/system-update/check`、`/v1/system-update/status`。Server 1.0.0 需手动升级。 |
 | 跨机同步 | 启用设备同步后，GET `/v1/bridge/status`、`/v1/bridge/conflicts`。配对、设备管理和手动同步见仓库 `docs/bridge.md`。 |
-| 帮助上下文 | GET `/v1/help/context` |
+| 帮助上下文 | GET `/v1/help/context`，仅接受主 API Key 或对应的登录会话 |
 | 分层长期记忆 | GET `/v1/memories/scopes`、`/projects`、`/index`、`/index-state`，POST `/v1/memories/recall`，GET/POST `/v1/memories`、GET/PATCH/DELETE `/v1/memories/{id}`；scope + agent_key 选择空间，view=effective 读取适用层；见 [分层记忆](memory.md) |
 
 采集接口另有 POST `/v1/ingest`、`/v1/traces`、`/v1/metrics`。OTLP 只支持 HTTP JSON，metrics 接收后丢弃。GET `/v1/turns` 提供全局 turn 分页；GET `/v1/stats/by-tool` 仍存在，但网页不展示工具统计。

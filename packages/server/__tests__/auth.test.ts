@@ -1,4 +1,8 @@
 import { describe, it, expect, beforeEach } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createSessionToken } from "../src/auth";
 import { createApp } from "../src/app";
 import type { ServerConfig } from "../src/config";
 
@@ -79,24 +83,32 @@ describe("dashboard auth", () => {
     expect(res.status).toBe(200);
   });
 
-  it("help context returns the current service api key", async () => {
-    const anonymousRes = await app.request("/v1/help/context");
-    const anonymous = await anonymousRes.json();
-    expect(anonymousRes.status).toBe(200);
-    expect(anonymous.apiKey).toBe("test-secret-key");
-    expect(anonymous.apiKeyVisible).toBe(true);
-
-    const authedRes = await app.request("/v1/help/context", {
-      headers: { "X-API-Key": "test-secret-key" },
-    });
-    const authed = await authedRes.json();
-    expect(authed.apiKey).toBe("test-secret-key");
-    expect(authed.apiKeyVisible).toBe(true);
-
-    const { app: publicApp } = createApp({ ...testConfig, publicDashboard: true });
-    const publicRes = await publicApp.request("/v1/help/context");
-    const publicBody = await publicRes.json();
-    expect(publicBody.apiKey).toBe("test-secret-key");
-    expect(publicBody.apiKeyVisible).toBe(true);
-  });
+  for (const sync of [false, true]) {
+    for (const publicDashboard of [false, true]) {
+      it(`help context requires admin credentials (sync=${sync}, public=${publicDashboard})`, async () => {
+        const directory = mkdtempSync(join(tmpdir(), "runmark-help-"));
+        try {
+          const { app } = createApp({
+            ...testConfig, publicDashboard, extraApiKeys: ["extra"],
+            bridge: sync ? { role: "peer", directory } : undefined,
+          });
+          const request = (headers: Record<string, string>) => app.request("/v1/help/context", { headers });
+          const cookie = (key: string) => ({ Cookie: `at_session=${createSessionToken(key)}` });
+          for (const headers of [{}, { "X-API-Key": "wrong" }, { "X-API-Key": "extra" }, cookie("extra")]) {
+            const res = await request(headers);
+            expect(res.status).toBe(401);
+            expect(await res.text()).not.toContain(testConfig.apiKey);
+          }
+          for (const headers of [{ "X-API-Key": testConfig.apiKey }, cookie(testConfig.apiKey)]) {
+            const res = await request(headers);
+            expect(res.status).toBe(200);
+            expect(res.headers.get("Cache-Control")).toBe("no-store");
+            expect(await res.json()).toMatchObject({ apiKey: testConfig.apiKey, apiKeyVisible: true });
+          }
+        } finally {
+          rmSync(directory, { recursive: true, force: true });
+        }
+      });
+    }
+  }
 });

@@ -61,7 +61,7 @@ export function createApp(config?: ServerConfig, onReplicaReady?:()=>void) {
   const validKeys = new Set([cfg.apiKey, ...cfg.extraApiKeys]);
   const bridge = cfg.bridge ? new Bridge(db, cfg.bridge, onReplicaReady) : undefined;
   bridge?.mount(app, cfg.apiKey, validKeys);
-  if (bridge) app.use('/v1/help/context', requireAuth(cfg, new Set([cfg.apiKey]), false));
+  app.use("/v1/help/context", requireAuth(cfg, new Set([cfg.apiKey]), false));
   const authGuard = requireAuth(cfg, validKeys);
   app.use("/v1/memories", authGuard);
   app.use("/v1/memories/*", authGuard);
@@ -187,7 +187,7 @@ export function createApp(config?: ServerConfig, onReplicaReady?:()=>void) {
   const pricingRoute = createPricingRoute(db);
   const statsRoute = createStatsRoute(db);
   const agentsRoute = createAgentsRoute(db, cfg, getLogger());
-  const helpRoute = createHelpRoute(cfg, validKeys);
+  const helpRoute = createHelpRoute(cfg);
   const updateRoute = createUpdateRoute(cfg, getLogger());
   const publications = new ProjectBoardPublications(db, cfg.publicStats ?? DEFAULT_PUBLIC_STATS_CONFIG, getLogger(), cfg.apiKey);
 
