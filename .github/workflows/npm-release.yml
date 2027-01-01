@@ -42,9 +42,6 @@ jobs:
       - name: Install
         run: bun install --frozen-lockfile
 
-      - name: Install pnpm (for changesets)
-        run: npm install --global pnpm@8.15.9
-
       - name: Build publishable packages
         run: |
           bun run --filter @runmarks/opencode-plugin build
@@ -57,64 +54,51 @@ jobs:
       - name: Publish packages to npmjs
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           set -euo pipefail
-          # Explicit auth for npm CLI (setup-node also writes .npmrc)
-          printf '%s\n' "//registry.npmjs.org/:_authToken=${NPM_TOKEN}" >> "$HOME/.npmrc"
-          printf '%s\n' "registry=https://registry.npmjs.org/" >> "$HOME/.npmrc"
-          printf '%s\n' "always-auth=true" >> "$HOME/.npmrc"
-
-          # Prefer changesets when available (skips already-published versions).
-          # Do not npm publish the same versions in parallel: npm leaves them "staged" and the second PUT 409s.
-          if [ -x node_modules/.bin/changeset ]; then
-            echo "==> changeset publish"
-            npx changeset publish || echo "changeset publish failed; reconciling missing versions"
-          fi
-
-          echo "==> waiting for the registry to list new versions"
-          sleep 15
-
-          # Reconcile anything changeset reported but npmjs does not list yet.
           pkgs=(
             packages/plugin-antigravity
-            packages/runmark
             packages/plugin-opencode
             packages/plugin-codex
             packages/plugin-grok
             packages/plugin-claude-compat
             packages/hook-cursor
+            packages/runmark
           )
+          submitted=()
+          failed=()
           for dir in "${pkgs[@]}"; do
             name=$(node -p "require('./${dir}/package.json').name")
             ver=$(node -p "require('./${dir}/package.json').version")
-            if npm view "${name}@${ver}" version --registry=https://registry.npmjs.org/ >/dev/null 2>&1; then
-              echo "==> skip ${name}@${ver} (already on npm)"
+            spec="${name}@${ver}"
+            if npm view "$spec" version --prefer-online >/dev/null 2>&1; then
+              echo "==> $spec is already public"
               continue
             fi
-            echo "==> npm publish ${name}@${ver}"
-            published=0
-            for attempt in 1 2 3; do
-              if npm publish "./${dir}" --access public --ignore-scripts --registry=https://registry.npmjs.org/; then
-                published=1
-                break
-              fi
-              echo "==> publish attempt ${attempt} failed for ${name}@${ver}; retrying"
-              sleep 10
-              if npm view "${name}@${ver}" version --registry=https://registry.npmjs.org/ >/dev/null 2>&1; then
-                echo "==> ${name}@${ver} is on npm"
-                published=1
-                break
-              fi
-            done
-            if [ "$published" -ne 1 ]; then
-              echo "ERROR: failed to publish ${name}@${ver}"
-              exit 1
+            echo "==> npm publish $spec"
+            if output=$(npm publish "./${dir}" --access public --ignore-scripts 2>&1); then
+              submitted+=("$spec")
+            elif [[ "$output" == *"Cannot publish over previously staged version"* ]] || npm view "$spec" version --prefer-online >/dev/null 2>&1; then
+              submitted+=("$spec")
+            else
+              failed+=("$spec")
             fi
+            printf '%s\n' "$output"
           done
 
-          echo "==> published versions:"
-          for dir in "${pkgs[@]}"; do
-            name=$(node -p "require('./${dir}/package.json').name")
-            npm view "${name}" version --registry=https://registry.npmjs.org/ 2>/dev/null || echo "${name}: (not found)"
+          pending=()
+          if ((${#submitted[@]})); then sleep 15; fi
+          for spec in "${submitted[@]}"; do
+            if npm view "$spec" version --prefer-online >/dev/null 2>&1; then
+              echo "==> $spec is public"
+            else
+              pending+=("$spec")
+            fi
           done
+          if ((${#pending[@]})); then
+            printf '::warning::Not public yet: %s. Check the npm staging queue and approve pending versions with 2FA.\n' "${pending[*]}"
+          fi
+          if ((${#failed[@]})); then
+            printf '::error::npm rejected: %s\n' "${failed[*]}"
+          fi
+          ((${#pending[@]} + ${#failed[@]} == 0))
